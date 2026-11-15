@@ -41,6 +41,7 @@ pub fn run_pdf<S: ImageOcr>(backend: &S, pdftoppm: &Path, input: &Path, args: &A
         port: args.port,
         model_dir: args.model_dir.clone(),
         keep_images: args.keep_images,
+        save_layout_pdf: false,
         image_max_tokens: args.image_max_tokens,
         chat_template: args.chat_template.clone(),
         repeat_penalty: args.repeat_penalty,

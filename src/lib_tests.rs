@@ -320,6 +320,7 @@ fn write_markdown_output_modes() {
         combined: "<!-- page 1 -->\n\nA\n\n<!-- page 2 -->\n\nB".to_string(),
         pages: vec![(1, "A".to_string()), (2, "B".to_string())],
         kept_images: None,
+        ..Default::default()
     };
 
     // Single: one combined file, no folder.
@@ -372,6 +373,7 @@ fn write_markdown_output_zero_pads_large_page_counts() {
         combined: "combined".to_string(),
         pages: pages_text,
         kept_images: None,
+        ..Default::default()
     };
     let written =
         write_markdown_output(OutputMode::Pages, tmp.path(), None, "big", &output).expect("pages");
@@ -401,6 +403,7 @@ fn write_markdown_output_pages_clears_stale_pages() {
         combined: "long".to_string(),
         pages: (1..=3).map(|n| (n, format!("old {n}"))).collect(),
         kept_images: None,
+        ..Default::default()
     };
     write_markdown_output(OutputMode::Pages, out_dir, None, "doc", &long).expect("first");
     assert!(out_dir.join("doc").join("page-03.md").exists());
@@ -409,6 +412,7 @@ fn write_markdown_output_pages_clears_stale_pages() {
         combined: "short".to_string(),
         pages: vec![(1, "new 1".to_string())],
         kept_images: None,
+        ..Default::default()
     };
     let written =
         write_markdown_output(OutputMode::Pages, out_dir, None, "doc", &short).expect("second");
@@ -839,6 +843,8 @@ fn ocr_pages_strips_layout_annotations() {
 
     // Default prompt ("Multi page parsing.") -> stripped everywhere.
     let (out, partials) = run(&OcrOptions::default());
+    assert_eq!(out.raw_pages, vec![(1, raw.into())]);
+    assert!(out.layout_pdf.is_none());
     assert_eq!(out.pages[0].1, cleaned, "final page text must be stripped");
     assert_eq!(
         partials.trim_end(),
@@ -889,6 +895,253 @@ fn ocr_pages_strips_layout_annotations() {
     assert_eq!(
         out.pages[0].1, cleaned,
         "format is independent of legacy free prompt"
+    );
+}
+
+#[test]
+fn optional_layout_pdf_preserves_raw_and_works_with_every_primary_format_and_mode() {
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("scan.png");
+    image::RgbImage::from_pixel(800, 1200, image::Rgb([30, 100, 200]))
+        .save(&input)
+        .unwrap();
+    let raw = "<PAGE><BLOCK>title<LEVEL1>[100,100,900,200]<FORK>Привет searchable\n<BLOCK>image[100,300,900,800]<FORK>";
+    for format in [
+        ResultFormat::Markdown,
+        ResultFormat::Text,
+        ResultFormat::Raw,
+    ] {
+        let srv = server::Server::for_test(spawn_stub_ocr_server_with(raw)).unwrap();
+        let opts = OcrOptions {
+            save_layout_pdf: true,
+            result_format: format,
+            ..Default::default()
+        };
+        let out = ocr_pages(
+            &srv,
+            Path::new("/unused"),
+            &input,
+            &opts,
+            &mut |_| {},
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(out.raw_pages, vec![(1, raw.into())]);
+        assert_eq!(out.pages[0].1, format_result(raw, format).trim());
+        assert!(
+            out.kept_images.is_none(),
+            "PDF generation must not retain source images"
+        );
+        assert!(
+            out.pdf_diagnostics
+                .iter()
+                .all(|d| d.code != "pdf_export_failed"),
+            "{:?}",
+            out.pdf_diagnostics
+        );
+        let bytes = out.layout_pdf.as_ref().unwrap();
+        assert!(bytes.starts_with(b"%PDF-"));
+        for mode in [OutputMode::Single, OutputMode::Pages, OutputMode::Both] {
+            let dest = tempfile::tempdir().unwrap();
+            let primary = write_markdown_output(mode, dest.path(), None, "scan", &out).unwrap();
+            assert!(primary.iter().all(|p| p.extension().unwrap() == "md"));
+            crate::pdf_export::write_pdf_bytes(&dest.path().join("scan.ocr.pdf"), bytes, &|| false)
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&primary[0]).unwrap(),
+                if mode == OutputMode::Pages {
+                    &out.pages[0].1
+                } else {
+                    &out.combined
+                }
+                .as_str()
+            );
+        }
+    }
+}
+
+#[test]
+fn optional_layout_pdf_failure_never_discards_primary_or_raw() {
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("broken.png");
+    // Enough for the existing OCR sniff, deliberately invalid for PDF resources.
+    std::fs::write(&input, b"\x89PNG\r\n\x1a\n").unwrap();
+    let raw = "<PAGE><BLOCK>text[10,10,900,900]<FORK>Keep this text";
+    let srv = server::Server::for_test(spawn_stub_ocr_server_with(raw)).unwrap();
+    let out = ocr_pages(
+        &srv,
+        Path::new("/unused"),
+        &input,
+        &OcrOptions {
+            save_layout_pdf: true,
+            ..Default::default()
+        },
+        &mut |_| {},
+        &|| false,
+    )
+    .unwrap();
+    assert!(out.combined.contains("Keep this text"));
+    assert_eq!(out.raw_pages[0].1, raw);
+    assert!(out.layout_pdf.is_none());
+    assert_eq!(out.pdf_diagnostics[0].code, "pdf_export_failed");
+    assert!(out.kept_images.is_none());
+    assert_eq!(
+        write_markdown_output(OutputMode::Single, root.path(), None, "saved", &out)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn optional_layout_pdf_page_range_uses_selected_source_dimensions() {
+    if preflight::locate("pdftoppm").is_none() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("source.pdf");
+    let mut doc = crate::layout::parse_layout("<PAGE>Portrait<PAGE>Landscape", 300.0, 500.0);
+    doc.pages[1].width_pt = 500.0;
+    doc.pages[1].height_pt = 300.0;
+    crate::pdf_export::export_pdf(&doc, &input, &|| false, &mut |_, _| {}).unwrap();
+    let raw = "<PAGE><BLOCK>text[50,50,950,950]<FORK>Selected page";
+    let srv = server::Server::for_test(spawn_stub_ocr_server_with(raw)).unwrap();
+    let out = ocr_pages(
+        &srv,
+        Path::new("pdftoppm"),
+        &input,
+        &OcrOptions {
+            save_layout_pdf: true,
+            pages: Some((2, Some(2))),
+            ..Default::default()
+        },
+        &mut |_| {},
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(out.raw_pages, vec![(2, raw.into())]);
+    assert_eq!(out.pages[0].0, 2);
+    let output = root.path().join("selected.pdf");
+    std::fs::write(&output, out.layout_pdf.unwrap()).unwrap();
+    let info = std::process::Command::new("pdfinfo")
+        .arg(&output)
+        .output()
+        .unwrap();
+    let info = String::from_utf8_lossy(&info.stdout);
+    assert!(info.contains("500 x 300 pts"), "{info}");
+    assert!(
+        info.lines()
+            .any(|line| line.starts_with("Pages:") && line.trim_end().ends_with('1')),
+        "{info}"
+    );
+}
+
+#[test]
+fn optional_layout_pdf_progress_is_a_separate_phase_after_all_recognition() {
+    let Some(pdftoppm) = preflight::locate("pdftoppm") else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("source.pdf");
+    std::fs::write(&input, two_page_pdf_bytes()).unwrap();
+    let srv = server::Server::for_test(spawn_stub_ocr_server_with(
+        "<PAGE><BLOCK>text[50,50,950,950]<FORK>Recognized page",
+    ))
+    .unwrap();
+    for save_layout_pdf in [false, true] {
+        let mut events = Vec::new();
+        let out = ocr_pages(
+            &srv,
+            &pdftoppm,
+            &input,
+            &OcrOptions {
+                save_layout_pdf,
+                ..Default::default()
+            },
+            &mut |event| events.push(event),
+            &|| false,
+        )
+        .unwrap();
+        let progress: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Progress::PdfRendering { completed, total } => Some((*completed, *total)),
+                _ => None,
+            })
+            .collect();
+        if save_layout_pdf {
+            assert!(out.layout_pdf.is_some(), "{:?}", out.pdf_diagnostics);
+            assert_eq!(progress, vec![(0, 2), (1, 2), (2, 2)]);
+            let phase_start = events
+                .iter()
+                .position(|event| matches!(event, Progress::PdfRendering { .. }))
+                .unwrap();
+            assert_eq!(
+                events[..phase_start]
+                    .iter()
+                    .filter(|event| matches!(event, Progress::Page { .. }))
+                    .count(),
+                2
+            );
+            assert!(
+                events[phase_start..]
+                    .iter()
+                    .all(|event| matches!(event, Progress::PdfRendering { .. })),
+                "Recognition events must precede the PDF phase: {events:?}"
+            );
+        } else {
+            assert!(out.layout_pdf.is_none());
+            assert!(progress.is_empty(), "PDF phase must be opt-in");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cancelled_optional_pdf_run_removes_raster_temp_even_with_keep_images() {
+    use std::{cell::Cell, os::unix::fs::PermissionsExt};
+    let Some(pdftoppm) = preflight::locate("pdftoppm") else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("source.pdf");
+    std::fs::write(&input, two_page_pdf_bytes()).unwrap();
+    let marker = root.path().join("raster-prefix");
+    let wrapper = root.path().join("pdftoppm-wrapper");
+    std::fs::write(&wrapper, format!("#!/bin/sh\nfor arg; do last=\"$arg\"; done\nprintf '%s' \"$last\" > '{}'\nexec '{}' \"$@\"\n", marker.display(), pdftoppm.display())).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cancel = Cell::new(false);
+    let mut pdf_progress = Vec::new();
+    let srv = server::Server::for_test(spawn_stub_ocr_server_with("<PAGE>Recognized")).unwrap();
+    let result = ocr_pages(
+        &srv,
+        &wrapper,
+        &input,
+        &OcrOptions {
+            save_layout_pdf: true,
+            keep_images: true,
+            ..Default::default()
+        },
+        &mut |p| {
+            if let Progress::PdfRendering { completed, total } = p {
+                pdf_progress.push((completed, total));
+                if completed == 1 {
+                    cancel.set(true);
+                }
+            }
+        },
+        &|| cancel.get(),
+    );
+    assert_eq!(result.unwrap_err().to_string(), "stopped");
+    assert_eq!(
+        pdf_progress,
+        vec![(0, 2), (1, 2)],
+        "Cancellation must stop PDF rendering before page 2"
+    );
+    let prefix = std::fs::read_to_string(marker).unwrap();
+    assert!(
+        !Path::new(&prefix).parent().unwrap().exists(),
+        "cancelled raster temp was retained"
     );
 }
 

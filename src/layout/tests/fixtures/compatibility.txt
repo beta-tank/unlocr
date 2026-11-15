@@ -1,0 +1,7 @@
+<page 7>
+title<LEVEL2>[0,0,1000,80]<FORK>Заголовок
+text [0，90，480，600]<FORK>Первый столбец.
+<FORK>text [520,90,1000,600]<FORK>Второй столбец.
+<|ref|>title<|/ref|><|det|>[[10, 610, 990, 680]]<|/det|>Legacy heading
+<|ref|>text<|/ref|><|det|>[[10,700,400,750],[500,700,990,780]]<|/det|>Legacy regions
+<|det|>image [10,800,990,950]<|/det|>

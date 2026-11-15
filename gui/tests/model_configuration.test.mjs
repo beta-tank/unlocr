@@ -48,6 +48,7 @@ function setup() {
     setIdleMinutes: "15", modelFilePath: "", mmprojFilePath: "",
   })) add(id, value);
   ["optKeepImages", "optAntiLoop", "settingsSave", "effectiveVals", "pendingModelChanges"].forEach((id) => add(id));
+  add("optSaveLayoutPdf").type = "checkbox";
   let saved = settings.mergeSettingsPatch({ mode: "local", defaultQuant: "Q8_0", defaultDpi: 144,
     defaultMaxTokens: 8000, defaultPrompt: "local prompt", temperature: 0.2, visionMode: "base",
     repetitionProfile: "manual", repeatPenalty: 1.1, dryMultiplier: 0, remoteApiKey: "••••••••",
@@ -109,6 +110,35 @@ test("queued Workspace saves capture the changed value before a connection switc
   assert.equal(ctx.saved().localConfig.defaultMaxTokens, 9100);
   assert.equal(ctx.saved().remoteConfig.defaultMaxTokens, 2000);
   assert.equal(ctx.saved().mode, "remote");
+});
+
+test("layout PDF opt-in defaults off, restores and persists through narrow settings writers", async () => {
+  const ctx = setup();
+  settings.applySettingsToControls(ctx.saved());
+  assert.equal(el("optSaveLayoutPdf").checked, false);
+  assert.equal(options.readRunOptions().saveLayoutPdf, false);
+  settings.wireAutoSaveEngineOptions();
+  el("optSaveLayoutPdf").checked = true;
+  await el("optSaveLayoutPdf").fire();
+  assert.equal(ctx.saved().saveLayoutPdf, true);
+  await settings.patchSettings(ctx.bridge, () => ({ defaultDpi: 200 }), "test independent writer");
+  assert.equal(ctx.saved().saveLayoutPdf, true);
+  settings.applySettingsToControls(ctx.saved());
+  assert.equal(el("optSaveLayoutPdf").checked, true);
+  for (const format of ["markdown", "text", "raw"]) {
+    el("optResultFormat").value = format;
+    for (const mode of ["single", "pages", "both"]) {
+      el("optOutputMode").value = mode;
+      assert.equal(await runOcrOnPath("/tmp/input.png", null, null, { value: [] }), true);
+      const payload = ctx.calls.filter(([cmd]) => cmd === "run_ocr").at(-1)[1];
+      assert.equal(payload.saveLayoutPdf, true);
+      assert.equal(payload.resultFormat, format);
+      assert.equal(payload.outputMode, mode);
+    }
+  }
+  el("optSaveLayoutPdf").checked = false;
+  await el("optSaveLayoutPdf").fire();
+  assert.equal(ctx.saved().saveLayoutPdf, false);
 });
 
 test("Settings mode/save restores the target profile and Workspace mirrors stay current", async () => {
@@ -193,6 +223,19 @@ test("run options use the loaded backend; result format never changes the prompt
     assert.equal(payload.dryMultiplier, 0);
     assert.equal(rendered[0][0], "\n<PAGE><BLOCK>text<FORK>raw & text\n");
   }
+});
+
+test("explicit non-Markdown primary filename previews from result without widening file permissions", async () => {
+  const ctx = setup();
+  const invoke = ctx.bridge.core.invoke;
+  ctx.bridge.core.invoke = async (command, payload) => {
+    if (command === "run_ocr") return { paths: ["/tmp/source-2.pdf"], combined: "Primary text", artifacts: [], warnings: [] };
+    if (command === "read_text_file") throw new Error("Non-Markdown must not be read");
+    return invoke(command, payload);
+  };
+  const rendered = [];
+  assert.equal(await runOcrOnPath("/tmp/input.png", null, { clear() {}, render: (...args) => rendered.push(args) }, { value: [] }, { file: "source.pdf" }), true);
+  assert.deepEqual(rendered, [["Primary text", ""]]);
 });
 
 test("successful load/unload results remain authoritative when the status poll fails", async () => {

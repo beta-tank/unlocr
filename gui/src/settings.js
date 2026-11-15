@@ -129,6 +129,7 @@ const SYNCED_FIELDS = [
   ["optVisionMode", "visionMode"],
   ["optRepetitionProfile", "repetitionProfile"],
   ["optResultFormat", "resultFormat"],
+  ["optSaveLayoutPdf", "saveLayoutPdf"],
   ["optChatTemplate", "chatTemplate"],
   ["optTemperature", "temperature"],
   ["optRepeatPenalty", "repeatPenalty"],
@@ -168,7 +169,11 @@ export function applySettingsToControls(s) {
   // Prompt and credentials are restored outside the 1:1 option-field list.
   setVal("optPrompt", s.defaultPrompt);
   setVal("remoteKey", s.remoteApiKey);
-  SYNCED_FIELDS.forEach(([id, key]) => setVal(id, s[key] ?? ""));
+  SYNCED_FIELDS.forEach(([id, key]) => {
+    const el = document.getElementById(id);
+    if (el?.type === "checkbox") el.checked = !!s[key];
+    else setVal(id, s[key] ?? "");
+  });
   const keepImagesEl = document.getElementById("optKeepImages");
   if (keepImagesEl && s.keepImages != null) keepImagesEl.checked = !!s.keepImages;
   // Anti-loop toggle: a checkbox, so restored outside the setVal (.value) loop.
@@ -371,7 +376,7 @@ export function wireAutoSaveEngineOptions() {
     else if (["temperature", "dryMultiplier"].includes(key)) captured = floatOrNullMin0(el);
     else if (["repeatPenalty", "dryBase"].includes(key)) captured = floatOrNull(el);
     else if (key === "dryPenaltyLastN") captured = intMinNeg1(el, null);
-    else if (["antiLoop", "keepImages"].includes(key)) captured = !!el?.checked;
+    else if (["antiLoop", "keepImages", "saveLayoutPdf"].includes(key)) captured = !!el?.checked;
     else if (["modelFile", "mmprojFile"].includes(key)) captured = pickedGguf(id);
     const result = await patchSettings(
       t,

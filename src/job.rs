@@ -103,9 +103,13 @@ where
     let tmp = tempfile::tempdir()?;
 
     // With a page range, the first rasterized page is the range's start, not page 1
-    // (also needed below for the OCR loop's page numbering). Meaningless for a
-    // single-image input (always page 1), but harmless to compute either way.
-    let base = opts.pages.map(|(f, _)| f as usize).unwrap_or(1);
+    // (also needed below for the OCR loop's page numbering). Image inputs always
+    // use page 1: the PDF-only range must not change their source/layout identity.
+    let base = if is_pdf(input) {
+        opts.pages.map(|(f, _)| f as usize).unwrap_or(1)
+    } else {
+        1
+    };
 
     // Two input shapes share the rest of this function: a PDF gets rasterized to
     // one PNG per page (as before); a single recognized image is read+sniffed once
@@ -232,6 +236,7 @@ where
     // Capture each page's text separately so a caller can write per-page files
     // (write_markdown_output) without re-splitting the combined string.
     let mut pages_text: Vec<(usize, String)> = Vec::with_capacity(n);
+    let mut raw_pages = Vec::with_capacity(n);
     for (i, page) in pages.iter().enumerate() {
         // Stop (GUI) sets this; the HTTP client also checks it while awaiting
         // headers/tokens and closes the active request without killing the server.
@@ -302,6 +307,7 @@ where
         if result.truncated {
             on_progress(Progress::Truncated { page: page_num });
         }
+        raw_pages.push((page_num, result.text.clone()));
         let text = if strip {
             if streamed_any {
                 let tail = stripper.finish();
@@ -337,6 +343,41 @@ where
         pages_text.push((page_num, text));
     }
 
+    if should_cancel() {
+        return Err("stopped".into());
+    }
+    let mut pdf_diagnostics = Vec::new();
+    let layout_pdf = if opts.save_layout_pdf {
+        match render_layout_pdf(
+            &raw_pages,
+            &pages,
+            if is_pdf(input) { opts.dpi } else { 96 },
+            should_cancel,
+            on_progress,
+        ) {
+            Ok((bytes, diagnostics)) => {
+                pdf_diagnostics = diagnostics;
+                Some(bytes)
+            }
+            Err(e) => {
+                if should_cancel() {
+                    return Err("stopped".into());
+                }
+                pdf_diagnostics.push(crate::layout::LayoutDiagnostic {
+                    page: None,
+                    block: None,
+                    code: "pdf_export_failed".into(),
+                    message: e.to_string(),
+                });
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if should_cancel() {
+        return Err("stopped".into());
+    }
     let kept = if opts.keep_images {
         // Leak the temp handle so the PNGs survive; return the path for the
         // caller (CLI) to report. `keep()` consumes the TempDir and returns
@@ -346,6 +387,9 @@ where
         None
     };
     Ok(OcrOutput {
+        raw_pages,
+        layout_pdf,
+        pdf_diagnostics,
         combined: if opts.result_format == ResultFormat::Markdown {
             md.trim_start().to_string()
         } else {
@@ -353,5 +397,49 @@ where
         },
         pages: pages_text,
         kept_images: kept,
+    })
+}
+
+/// Consume raster resources synchronously; nothing borrowed escapes this call.
+fn render_layout_pdf(
+    raw: &[(usize, String)],
+    images: &[PathBuf],
+    dpi: u32,
+    cancel: &dyn Fn() -> bool,
+    on_progress: &mut dyn FnMut(Progress),
+) -> Res<(Vec<u8>, Vec<crate::layout::LayoutDiagnostic>)> {
+    let mut document = crate::layout::LayoutDocument::default();
+    let mut next_id = 0;
+    for ((number, response), image) in raw.iter().zip(images) {
+        if cancel() {
+            return Err("stopped".into());
+        }
+        let (w, h) = image::image_dimensions(image)?;
+        let mut parsed = crate::layout::parse_layout(
+            response,
+            w as f32 * 72.0 / dpi as f32,
+            h as f32 * 72.0 / dpi as f32,
+        );
+        if parsed.pages.len() != 1 {
+            return Err(format!("Source page {number} returned {} layout pages; cannot map source geometry unambiguously", parsed.pages.len()).into());
+        }
+        let mut page = parsed.pages.remove(0);
+        page.number = *number;
+        page.source_image = Some(image.clone());
+        let offset = next_id;
+        for block in &mut page.blocks {
+            block.id += offset;
+            block.continuation_of = block.continuation_of.map(|id| id + offset);
+            next_id = next_id.max(block.id + 1);
+        }
+        for diagnostic in &mut parsed.diagnostics {
+            diagnostic.page = Some(*number);
+            diagnostic.block = diagnostic.block.map(|id| id + offset);
+        }
+        document.pages.push(page);
+        document.diagnostics.extend(parsed.diagnostics);
+    }
+    crate::pdf_export::render_pdf(&document, cancel, &mut |completed, total| {
+        on_progress(Progress::PdfRendering { completed, total });
     })
 }

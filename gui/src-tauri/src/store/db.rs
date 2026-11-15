@@ -8,8 +8,8 @@ pub(crate) fn insert(conn: &Connection, job: &Job) -> Result<(), String> {
         "INSERT OR REPLACE INTO jobs
            (id, input_path, quant, max_tokens, dpi, prompt, keep_images,
             status, output_path, error, created_at, updated_at,
-            page_count, duration_ms, backend, output_mode, effective_config)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+             page_count, duration_ms, backend, output_mode, effective_config, artifacts_json, warnings_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             job.id,
             job.input_path,
@@ -31,6 +31,8 @@ pub(crate) fn insert(conn: &Connection, job: &Job) -> Result<(), String> {
                 .effective_config
                 .as_ref()
                 .map(serde_json::Value::to_string),
+            serde_json::to_string(&job.artifacts).map_err(|e| e.to_string())?,
+            serde_json::to_string(&job.warnings).map_err(|e| e.to_string())?,
         ],
     )
     .map_err(|e| format!("could not insert job {}: {e}", job.id))?;
@@ -53,7 +55,8 @@ pub(crate) fn update_status(
 ) -> Result<(), String> {
     conn.execute(
         "UPDATE jobs SET status = ?2, output_path = ?3, error = ?4, updated_at = ?5,
-                page_count = ?6, duration_ms = ?7, backend = ?8, output_mode = ?9
+                page_count = ?6, duration_ms = ?7, backend = ?8, output_mode = ?9,
+                artifacts_json = ?10, warnings_json = ?11
          WHERE id = ?1",
         params![
             id,
@@ -65,6 +68,8 @@ pub(crate) fn update_status(
             metrics.duration_ms.map(|v| v as i64),
             metrics.backend,
             metrics.output_mode,
+            serde_json::to_string(&metrics.artifacts).map_err(|e| e.to_string())?,
+            serde_json::to_string(&metrics.warnings).map_err(|e| e.to_string())?,
         ],
     )
     .map_err(|e| format!("could not update job {id}: {e}"))?;
@@ -93,13 +98,15 @@ pub(crate) fn list(conn: &Connection) -> Result<Vec<Job>, String> {
         .prepare(
             "SELECT id, input_path, quant, max_tokens, dpi, prompt, keep_images,
                     status, output_path, error, created_at, updated_at,
-                    page_count, duration_ms, backend, output_mode, effective_config
+                    page_count, duration_ms, backend, output_mode, effective_config, artifacts_json, warnings_json
              FROM jobs ORDER BY created_at DESC",
         )
         .map_err(|e| format!("could not prepare jobs select: {e}"))?;
     let rows = stmt
         .query_map([], |row| {
             Ok(Job {
+                artifacts: decode_json(row, 17)?,
+                warnings: decode_json(row, 18)?,
                 id: row.get(0)?,
                 input_path: row.get(1)?,
                 options: JobOptions {
@@ -140,6 +147,16 @@ pub(crate) fn list(conn: &Connection) -> Result<Vec<Job>, String> {
     Ok(out)
 }
 
+fn decode_json<T: serde::de::DeserializeOwned>(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<T> {
+    let json: String = row.get(index)?;
+    serde_json::from_str(&json).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
 /// The `output_path` of one job by id, without deleting it. Used so the
 /// `delete_job` command can delete the file BEFORE dropping the record (a delete
 /// failure then leaves the record in place instead of orphaning the file).
@@ -169,6 +186,15 @@ pub(crate) fn output_paths(conn: &Connection) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for row in rows {
         out.push(row.map_err(|e| format!("could not read output_path row: {e}"))?);
+    }
+    // Include all page files after restart; PDF artifacts stay outside the text scope.
+    for job in list(conn)? {
+        for artifact in job.artifacts {
+            if artifact.kind == super::types::ArtifactKind::Primary && !out.contains(&artifact.path)
+            {
+                out.push(artifact.path);
+            }
+        }
     }
     Ok(out)
 }

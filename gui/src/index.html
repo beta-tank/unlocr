@@ -97,6 +97,9 @@
           <button class="rail__btn" data-route="review" title="Markdown review" aria-label="Markdown review" data-i18n-aria="nav.review">
             <svg width="19" height="19" viewBox="0 0 19 19" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="2.5" width="13" height="14" rx="2"></rect><line x1="6" y1="6.5" x2="13" y2="6.5"></line><line x1="6" y1="9.5" x2="13" y2="9.5"></line><line x1="6" y1="12.5" x2="10.5" y2="12.5"></line></svg>
           </button>
+          <button class="rail__btn" data-route="pdf-export" title="Create PDF" aria-label="Create PDF" data-i18n-aria="nav.pdfExport">
+            <svg width="19" height="19" viewBox="0 0 19 19" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 2h7l4 4v11H4zM11 2v5h4M7 11h5M7 14h5"></path></svg>
+          </button>
           <div class="rail__spacer"></div>
           <button class="rail__btn" data-route="settings" title="Settings" aria-label="Settings" data-i18n-aria="nav.settings">
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15a3 3 0 100-6 3 3 0 000 6z"></path><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"></path></svg>
@@ -286,6 +289,10 @@
                         <option value="raw" data-i18n="opts.format.raw">Raw model markup</option>
                       </select>
                       <span class="opts__hint" data-i18n="opts.formatHint">Converted by the app. Each page is processed independently with “Multi page parsing.”</span>
+                    </label>
+                    <label class="opts__toggle opts__field--full">
+                      <input class="opts__check" id="optSaveLayoutPdf" type="checkbox" />
+                      <span class="opts__toggle-label" data-i18n="opts.saveLayoutPdf">Also save a PDF with restored layout</span>
                     </label>
                   </div>
                   <details class="opts__advanced" open>
@@ -604,8 +611,45 @@
                    live preview), instantiated in panes.js makeMarkdownPane(). The
                    empty-state hint ("select a file in the Library") is the EasyMDE
                    placeholder, not a separate node. -->
+              <section id="ocrArtifacts" class="ocr-artifacts" role="region" aria-label="OCR results" data-i18n-aria="run.resultsTitle" hidden></section>
               <div class="md-pane__body">
                 <textarea id="mdEditor"></textarea>
+              </div>
+            </div>
+          </section>
+
+          <!-- Standalone PDF/Markdown/plaintext export; independent of OCR/model state. -->
+          <section class="view" data-view="pdf-export" tabindex="-1" aria-label="Create PDF" data-i18n-aria="nav.pdfExport">
+            <div class="panel panel--full layout-export">
+              <div class="panel__head"><h2 class="panel__label" data-i18n="layout.title">PDF / text export</h2></div>
+              <div class="layout-export__body">
+                <p data-i18n="layout.intro">Export raw TXT/MD markup or version 1 layout JSON as PDF, Markdown or plaintext. One output per document; no OCR model needed.</p>
+                <label class="opts__field"><span data-i18n="layout.format">Output format</span><select class="opts__select" id="layoutPdfFormat"><option value="pdf" data-i18n="layout.formatPdf">PDF</option><option value="markdown" data-i18n="layout.formatMarkdown">Markdown (.md)</option><option value="text" data-i18n="layout.formatText">Plaintext (.txt)</option></select></label>
+                <p id="layoutPdfTextHint" class="layout-export__hint" hidden data-i18n="layout.textHint">Text conversion needs no sources, renderer or pandoc. Markdown marks each original page number; plaintext preserves blank pages with form-feed separators. Continuations stay on their physical pages, including table fragments and repeated headers.</p>
+                <div class="layout-export__toolbar">
+                  <button class="model-btn" id="layoutPdfImport" type="button" data-i18n="layout.import">Import layout documents…</button>
+                  <button class="model-btn" id="layoutPdfResources" type="button" data-i18n="layout.resources">Authorize JSON image resources…</button>
+                  <button class="model-btn" id="layoutPdfClear" type="button" data-i18n="layout.clear">Clear list</button>
+                </div>
+                <p id="layoutPdfResourceSummary" class="layout-export__hint"></p>
+                <div class="layout-export__toolbar">
+                  <button class="model-btn" id="layoutPdfDirectory" type="button" data-i18n="layout.directory">Choose output folder…</button>
+                  <output id="layoutPdfDirectoryLabel" data-i18n="layout.noDirectory">No output folder selected</output>
+                </div>
+                <div id="layoutPdfGeometry">
+                  <div class="layout-export__toolbar">
+                    <label class="opts__field"><span data-i18n="layout.paper">Fallback page size</span><select class="opts__select" id="layoutPdfPaper"><option value="a4">A4</option><option value="letter">Letter</option></select></label>
+                    <label class="opts__field"><span data-i18n="layout.orientation">Orientation</span><select class="opts__select" id="layoutPdfOrientation"><option value="portrait" data-i18n="layout.portrait">Portrait</option><option value="landscape" data-i18n="layout.landscape">Landscape</option></select></label>
+                  </div>
+                </div>
+                <p id="layoutPdfSizes" class="layout-export__hint" data-i18n="layout.sizes">JSON page dimensions are preserved. Attached PDF pages use source dimensions; images use 96 dpi. Sources supply image/formula crops, not a page background.</p>
+                <p class="layout-export__hint" data-i18n="layout.naming">Outputs use .ocr.pdf, .ocr.md or .ocr.txt, then .ocr-2, .ocr-3, … Existing files and imports are never overwritten.</p>
+                <div id="layoutPdfDocuments" class="layout-export__documents"></div>
+                <div class="layout-export__toolbar">
+                  <button class="model-btn" id="layoutPdfRun" type="button" disabled data-i18n="layout.run">Export documents</button>
+                  <button class="model-btn" id="layoutPdfCancel" type="button" disabled data-i18n="layout.cancel">Cancel batch</button>
+                </div>
+                <p id="layoutPdfStatus" role="status" aria-live="polite"></p>
               </div>
             </div>
           </section>

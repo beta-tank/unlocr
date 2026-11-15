@@ -25,6 +25,8 @@ pub struct OcrOptions {
     pub model_dir: Option<PathBuf>,
     /// Keep the intermediate page PNGs instead of deleting them.
     pub keep_images: bool,
+    /// Generate an additional geometry-preserving PDF while source images exist.
+    pub save_layout_pdf: bool,
     /// Expert vision-token limit (`--image-max-tokens`). In the pinned v2 port,
     /// 273 selects Base; Gundam uses the port's default dynamic tiling. This is
     /// separate from PDF rasterization DPI, not a generic quality slider.
@@ -100,6 +102,7 @@ impl Default for OcrOptions {
             port: 0,
             model_dir: None,
             keep_images: false,
+            save_layout_pdf: false,
             image_max_tokens: None,
             chat_template: None,
             repeat_penalty: None,
@@ -248,8 +251,14 @@ pub fn parse_output_mode(s: &str) -> crate::Res<OutputMode> {
 /// `keep_images` is set, the directory the page PNGs were kept in. Carrying the
 /// per-page texts lets a caller write per-page files (`write_markdown_output`)
 /// without re-splitting the combined string on its `<!-- page N -->` delimiters.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct OcrOutput {
+    /// Exact model responses, captured before conversion, with source page numbers.
+    pub raw_pages: Vec<(usize, String)>,
+    /// Owned PDF bytes; no references to the temporary rasterization directory.
+    pub layout_pdf: Option<Vec<u8>>,
+    /// Recoverable layout/export diagnostics, independent of primary OCR success.
+    pub pdf_diagnostics: Vec<crate::layout::LayoutDiagnostic>,
     /// Markdown uses `<!-- page N -->` delimiters; text uses form-feed page
     /// separators; raw concatenates unmodified responses without added markup.
     /// The legacy write helper saves this content under the caller's chosen path.
@@ -289,6 +298,11 @@ pub enum Progress {
     /// neither is available, in which case a UI shows a running count with no
     /// denominator.
     Rasterizing { page: usize, total: Option<usize> },
+    /// Optional layout PDF rendering, after recognition. Starts at zero and
+    /// advances after each rendered page. Counts refer to this run's selected
+    /// pages, not source page numbers. Completion here precedes PDF serialization
+    /// and the caller's output-file writes; it is not a terminal job event.
+    PdfRendering { completed: usize, total: usize },
     /// One streaming token chunk emitted during OCR of a page. `page` is 1-based.
     /// The GUI appends `chunk` to the live transcript; the CLI may ignore it.
     PartialText { page: usize, chunk: String },

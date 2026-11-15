@@ -1,5 +1,11 @@
 # Developing and Building unlocr for Windows
 
+**Current PDF layout export validation:** see
+[PDF_LAYOUT_EXPORT_VALIDATION.md](PDF_LAYOUT_EXPORT_VALIDATION.md) for the
+November 15, 2026 integrated-feature checks, font-notice packaging verification,
+Rust 1.99 requirement, and final artifact hashes. That report supersedes the
+historical test counts and artifact hashes below for the current feature build.
+
 Instructions for the current **v0.3.2** working tree; environment verified on
 **November 12, 2026**. The version comes from `[workspace.package].version` in the
 root `Cargo.toml`. Building the current changes locally does not require changing

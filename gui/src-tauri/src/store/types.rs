@@ -1,5 +1,19 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKind {
+    Primary,
+    LayoutPdf,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Artifact {
+    pub kind: ArtifactKind,
+    pub path: String,
+}
+
 /// One OCR run as the Library/Board UI renders it. Field names are camelCase on
 /// the wire so the JS side reads `job.inputPath`, `job.outputPath`, etc. without
 /// a rename layer. `options` mirrors the `OcrOptions` the run actually used.
@@ -10,6 +24,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
+    #[serde(default)]
+    pub artifacts: Vec<Artifact>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
     /// Stable id. `<unix_secs>-<input-stem>-<path_hash>-<seq>`: the path hash
     /// disambiguates same-stem inputs from different folders, and the per-process
     /// seq makes two runs of the same file in the same second distinct.
@@ -49,6 +67,8 @@ pub struct Job {
 /// a partial snapshot (backend/output_mode known, page_count unknown).
 #[derive(Clone, Debug, Default)]
 pub struct JobMetrics {
+    pub artifacts: Vec<Artifact>,
+    pub warnings: Vec<String>,
     pub page_count: Option<u32>,
     pub duration_ms: Option<u64>,
     pub backend: String,

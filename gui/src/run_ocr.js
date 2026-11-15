@@ -5,6 +5,7 @@ import { refreshModelStatus } from "./model.js";
 import { parentDirOf, splitPath } from "./paths.js";
 import { showToast, removeToast, addNotification } from "./toasts.js";
 import { ensurePasswordFor } from "./pdf_password.js";
+import { renderOcrArtifacts } from "./ocr_artifacts.js";
 
 // EH-0013 bite 2: i18n hook. Named `tr` -- `t` is the Tauri handle in runOcrOnPath.
 const tr = (window.unlocrI18n && window.unlocrI18n.t) || ((k) => k);
@@ -41,6 +42,8 @@ export async function runOcrOnPath(path, ui, mdPane, unlistensRef, outOverride) 
     ui.setStatus(tr("run.starting"));
   }
   if (mdPane) mdPane.clear();
+  const artifactPanel = document.getElementById("ocrArtifacts");
+  renderOcrArtifacts(artifactPanel);
 
   // Tear down any listeners from a previous run before subscribing fresh ones,
   // so repeated Runs do not accumulate stale handlers that fire against the old
@@ -120,6 +123,7 @@ export async function runOcrOnPath(path, ui, mdPane, unlistensRef, outOverride) 
       dpi: opts.dpi,
       prompt: opts.prompt,
       keepImages: opts.keepImages,
+      saveLayoutPdf: opts.saveLayoutPdf,
       temperature: opts.temperature,
       repetitionProfile: opts.repetitionProfile,
       resultFormat: opts.resultFormat,
@@ -143,6 +147,9 @@ export async function runOcrOnPath(path, ui, mdPane, unlistensRef, outOverride) 
     // event (its listener is attached before invoke); the review pane is filled
     // here. In pages mode there is no single combined file on disk, so preview the
     // in-memory combined text (Save/Export stay disabled — see markdown_pane).
+    renderOcrArtifacts(artifactPanel, res?.artifacts, res?.warnings, path);
+    const diagnosticsSummary = res?.warnings?.length
+      ? tr("run.diagnosticsNotification", { count: res.warnings.length }) : "";
     const isPages = opts.outputMode === "pages";
     let resolvedMd = "";
     let mdPath = "";
@@ -150,6 +157,10 @@ export async function runOcrOnPath(path, ui, mdPane, unlistensRef, outOverride) 
     if (isPages) {
       resolvedMd = (res && res.combined) || "";
       mdPath = res && res.paths && res.paths.length ? parentDirOf(res.paths[0]) || "" : "";
+    } else if (res?.paths?.length && !/\.md$/i.test(res.paths[0])) {
+      // Explicit filenames can use another extension. Preview the backend result
+      // without sending a non-Markdown path to the Markdown-only read/write API.
+      resolvedMd = res.combined || "";
     } else if (res && res.paths && res.paths.length) {
       mdPath = res.paths[0];
       try {
@@ -204,10 +215,10 @@ export async function runOcrOnPath(path, ui, mdPane, unlistensRef, outOverride) 
     showToast("run:" + path, {
       kind: "done",
       title: tr("run.ocrComplete", { stem }),
-      meta: mdPath || "",
+      meta: [mdPath, diagnosticsSummary].filter(Boolean).join(" — "),
     });
     removeToast("run:" + path, 5000);
-    addNotification("done", tr("run.ocrComplete", { stem }), mdPath || "");
+    addNotification("done", tr("run.ocrComplete", { stem }), [mdPath, diagnosticsSummary].filter(Boolean).join(" — "));
     return true;
   } catch (err) {
     // User-initiated stop is not a failure. Refresh the gate while retaining the

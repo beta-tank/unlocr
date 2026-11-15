@@ -115,6 +115,7 @@ pub struct Settings {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Configuration {
+    pub save_layout_pdf: bool,
     pub configuration_version: u32,
     pub stock_model_profile: String,
     pub stock_model_profile_version: u32,
@@ -133,6 +134,7 @@ impl Default for Configuration {
     fn default() -> Self {
         Self {
             configuration_version: 2,
+            save_layout_pdf: false,
             stock_model_profile: "atomicchat/unlimited-ocr-2".into(),
             stock_model_profile_version: 2,
             compatibility_status: "stock-v2".into(),
@@ -483,6 +485,8 @@ mod tests {
         let conn = mem_db();
         conn.execute_batch(
             "ALTER TABLE settings DROP COLUMN configuration_json;
+            ALTER TABLE jobs DROP COLUMN artifacts_json;
+            ALTER TABLE jobs DROP COLUMN warnings_json;
             ALTER TABLE jobs DROP COLUMN effective_config; PRAGMA user_version = 5;",
         )
         .unwrap();
@@ -600,6 +604,7 @@ mod tests {
         s.configuration.vision_mode = "base".into();
         s.configuration.repetition_profile = "manual".into();
         s.configuration.result_format = "raw".into();
+        s.configuration.save_layout_pdf = true;
         s.configuration.dry_allowed_length = Some(4);
         s.configuration.dry_penalty_last_n = Some(-1);
         s.configuration.local_config = serde_json::json!({"defaultMaxTokens": 8000});
@@ -632,6 +637,7 @@ mod tests {
         assert_eq!(s.image_max_tokens, None);
         assert_eq!(s.repeat_penalty, None);
         assert!(!s.keep_images);
+        assert!(!s.configuration.save_layout_pdf);
         assert_eq!(s.pages_mode, "all");
         assert_eq!(s.output_mode, "single");
     }

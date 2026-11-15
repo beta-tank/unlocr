@@ -8,6 +8,8 @@ fn mem_db() -> Connection {
 
 fn job(id: &str, out: &str) -> Job {
     Job {
+        artifacts: Vec::new(),
+        warnings: Vec::new(),
         id: id.into(),
         input_path: format!("/tmp/{id}.pdf"),
         options: JobOptions::from_opts("Q8_0", 4096, 144, "prompt", false),
@@ -43,6 +45,50 @@ fn job_insert_then_list_roundtrips() {
     assert_eq!(got[0].output_path, "/tmp/x.md");
     assert_eq!(got[0].created_at, 100);
     assert_eq!(got[0].updated_at, 200);
+}
+
+#[test]
+fn typed_artifacts_and_pdf_warnings_survive_database_reopen() {
+    use super::types::{Artifact, ArtifactKind};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("history.db");
+    let conn = Connection::open(&path).unwrap();
+    crate::db::init_conn(&conn).unwrap();
+    let j = job("pdf-run", "first.md");
+    db::insert(&conn, &j).unwrap();
+    let metrics = JobMetrics {
+        artifacts: vec![
+            Artifact {
+                kind: ArtifactKind::Primary,
+                path: "first.md".into(),
+            },
+            Artifact {
+                kind: ArtifactKind::Primary,
+                path: "second.md".into(),
+            },
+            Artifact {
+                kind: ArtifactKind::LayoutPdf,
+                path: "report.ocr.pdf".into(),
+            },
+        ],
+        warnings: vec!["Approximate font fallback".into()],
+        ..Default::default()
+    };
+    db::update_status(&conn, &j.id, "done", "first.md", "", 300, &metrics).unwrap();
+    drop(conn);
+    let conn = Connection::open(path).unwrap();
+    crate::db::init_conn(&conn).unwrap();
+    let jobs = db::list(&conn).unwrap();
+    assert_eq!(jobs[0].artifacts.len(), 3);
+    assert_eq!(jobs[0].artifacts[2].kind, ArtifactKind::LayoutPdf);
+    assert_eq!(jobs[0].warnings, metrics.warnings);
+    assert_eq!(jobs[0].status, "done");
+    assert_eq!(
+        db::output_paths(&conn).unwrap(),
+        vec!["first.md", "second.md"]
+    );
+    let wire = serde_json::to_value(&jobs[0]).unwrap();
+    assert_eq!(wire["artifacts"][2]["kind"], "layout_pdf");
 }
 
 #[test]
@@ -138,6 +184,7 @@ fn job_update_status_records_metrics() {
         duration_ms: Some(4200),
         backend: "local".into(),
         output_mode: "pages".into(),
+        ..Default::default()
     };
     db::update_status(&conn, "m", "done", "/tmp/m.md", "", 300, &metrics).unwrap();
     let got = db::list(&conn).unwrap();
@@ -244,6 +291,8 @@ fn over_500_jobs_all_survive() {
     let conn = mem_db();
     for i in 0..501u64 {
         let j = Job {
+            artifacts: Vec::new(),
+            warnings: Vec::new(),
             id: format!("{i}-x"),
             input_path: format!("/tmp/{i}.pdf"),
             options: JobOptions::from_opts("Q8_0", 4096, 144, "p", false),

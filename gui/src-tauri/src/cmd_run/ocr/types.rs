@@ -65,6 +65,8 @@ pub(crate) struct StatusMsg {
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RunResult {
+    pub(crate) artifacts: Vec<crate::store::types::Artifact>,
+    pub(crate) warnings: Vec<String>,
     pub(crate) paths: Vec<String>,
     pub(crate) combined: String,
     pub(crate) effective_config: serde_json::Value,
@@ -85,6 +87,7 @@ pub(crate) fn effective_run_config(
     config["dpi"] = opts.dpi.into();
     config["prompt"] = opts.prompt.clone().into();
     config["keepImages"] = opts.keep_images.into();
+    config["saveLayoutPdf"] = opts.save_layout_pdf.into();
     config["pages"] = serde_json::json!(opts.pages);
     config["temperature"] = serde_json::json!(opts.temperature.unwrap_or(0.0));
     config["repetitionProfile"] = repetition_profile.into();

@@ -51,6 +51,8 @@ pub fn load_jobs() -> Vec<Job> {
 pub fn start_job(input_path: &str, options: JobOptions) -> Result<Job, String> {
     let now = now_secs();
     let job = Job {
+        artifacts: Vec::new(),
+        warnings: Vec::new(),
         id: make_id(input_path, now),
         input_path: input_path.to_string(),
         options,

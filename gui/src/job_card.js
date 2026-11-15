@@ -1,5 +1,6 @@
 import { requireTauri } from "./tauri.js";
 import { jobBaseName, formatEpoch } from "./paths.js";
+import { renderOcrArtifacts } from "./ocr_artifacts.js";
 
 // EH-0013 bite 2: i18n hook. Named `tr` -- `t` is the Tauri handle in openInReview.
 const tr = (window.unlocrI18n && window.unlocrI18n.t) || ((k) => k);
@@ -13,8 +14,9 @@ const tr = (window.unlocrI18n && window.unlocrI18n.t) || ((k) => k);
  *  `outputPath` is the absolute path to the written {stem}.md.
  *  `mdPane`     the makeMarkdownPane() controller.
  *  `buttons`    the rail button NodeList (to update is-active + titlebar). */
-export async function openInReview(outputPath, mdPane, buttons) {
+export async function openInReview(outputPath, mdPane, buttons, job) {
   if (!outputPath) return;
+  renderOcrArtifacts(document.getElementById("ocrArtifacts"), job?.artifacts, job?.warnings, job?.inputPath);
   // Switch to the review view — mirror what wireRail does on a click.
   const screenTitle = document.getElementById("screenTitle");
   if (buttons) {
@@ -96,6 +98,10 @@ export function openRunInfo(job) {
   addRow(tr("runinfo.keepImages"), opts.keepImages ? tr("job.on") : tr("job.off"));
   if (job && job.createdAt) addRow(tr("runinfo.created"), formatEpoch(job.createdAt));
   if (job && job.updatedAt) addRow(tr("runinfo.updated"), formatEpoch(job.updatedAt));
+  const artifacts = document.createElement("div");
+  artifacts.className = "ocr-artifacts ocr-artifacts--history";
+  body.appendChild(artifacts);
+  renderOcrArtifacts(artifacts, job?.artifacts, job?.warnings, job?.inputPath);
   dlg.showModal();
 }
 
@@ -196,14 +202,14 @@ export function renderJobCard(job, mdPane, railButtons, actions) {
   // on-disk output. Only the Library grid passes mdPane + railButtons; Board cards
   // are intentionally inert (the Board is a status board, not a content browser).
   const outputPath = job && job.outputPath;
-  if (mdPane && railButtons && status === "done" && outputPath) {
+  if (mdPane && railButtons && status === "done" && outputPath && /\.md$/i.test(outputPath)) {
     card.classList.add("job-card--openable");
     card.title = tr("job.clickToOpen");
     card.style.cursor = "pointer";
     card.setAttribute("role", "button");
     card.tabIndex = 0;
     card.addEventListener("click", () => {
-      openInReview(outputPath, mdPane, railButtons);
+      openInReview(outputPath, mdPane, railButtons, job);
     });
     card.addEventListener("keydown", (ev) => {
       // Ignore Enter/Space that originate on the multi-select checkbox so
@@ -212,7 +218,7 @@ export function renderJobCard(job, mdPane, railButtons, actions) {
         return;
       if (ev.key === "Enter") {
         ev.preventDefault();
-        openInReview(outputPath, mdPane, railButtons);
+        openInReview(outputPath, mdPane, railButtons, job);
       } else if (ev.key === " ") {
         ev.preventDefault(); // prevent page scroll
       }
@@ -221,7 +227,7 @@ export function renderJobCard(job, mdPane, railButtons, actions) {
       if (ev.target && ev.target.closest && ev.target.closest(".job-card__check"))
         return;
       if (ev.key === " ") {
-        openInReview(outputPath, mdPane, railButtons);
+        openInReview(outputPath, mdPane, railButtons, job);
       }
     });
   }

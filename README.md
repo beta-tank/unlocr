@@ -46,7 +46,11 @@ To run `unlocr`, you need:
 1.  **poppler** (provides `pdftoppm` for rasterizing PDF pages to images).
 2.  **llama-server** — a **patched** `llama.cpp` build carrying the Unlimited-OCR R-SWA support from PR [#24975](https://github.com/ggml-org/llama.cpp/pull/24975). That PR is not yet merged upstream, so stock/Homebrew/apt builds do **not** work. **unlocr downloads its own patched build for you** (CLI and GUI) on first run — you do not install it manually. See the note below.
 3.  **pandoc** *(optional)* — only for the GUI's "export to DOCX/ODT/RTF/HTML/TXT" feature. OCR works without it.
-4.  **Rust Toolchain** (only if building from source or installing via cargo).
+4.  **Rust Toolchain 1.99 or newer** (only if building from source or installing via cargo).
+
+The desktop **Create PDF** view reconstructs PDFs from OCR layout and converts
+layout to Markdown/plaintext without loading a model. OCR can also save an
+additional layout PDF. See [layout export usage and limitations](docs/PDF_LAYOUT_EXPORT.md).
 
 #### How prerequisites are provided (per platform)
 

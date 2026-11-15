@@ -10,7 +10,13 @@ export function wireRail(library, board, onSettingsShown) {
   const buttons = document.querySelectorAll(".rail__btn");
   const screenTitle = document.getElementById("screenTitle");
   const announcer = document.getElementById("routeAnnouncer");
-  const routeLabel = (route) => route.charAt(0).toUpperCase() + route.slice(1);
+  const routeLabel = (route) => route === "pdf-export"
+    ? (window.t?.("nav.pdfExport") || "Create PDF")
+    : route.charAt(0).toUpperCase() + route.slice(1);
+  window.unlocrI18n?.onLocaleChange(() => {
+    const active = document.querySelector('.rail__btn.is-active[data-route="pdf-export"]');
+    if (active && screenTitle) screenTitle.textContent = routeLabel("pdf-export");
+  });
   buttons.forEach((btn) => {
     btn.addEventListener("click", () => {
       const route = btn.dataset.route;

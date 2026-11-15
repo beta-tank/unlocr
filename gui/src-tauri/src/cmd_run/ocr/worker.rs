@@ -5,6 +5,7 @@ use tauri::{AppHandle, Emitter};
 use unlocr::{OcrOptions, OutputMode, Progress};
 
 use crate::state::{AppState, Backend, LoadedModel};
+use crate::store::types::{Artifact, ArtifactKind};
 use crate::store::{self, JobMetrics, JobOptions};
 
 use super::types::{
@@ -34,6 +35,8 @@ pub(crate) fn process_single_input(
     pdftoppm: &Path,
     results: &mut Vec<String>,
     combined_acc: &mut String,
+    artifacts_acc: &mut Vec<Artifact>,
+    warnings_acc: &mut Vec<String>,
 ) -> Result<Option<()>, String> {
     let input_path = PathBuf::from(input);
 
@@ -53,6 +56,14 @@ pub(crate) fn process_single_input(
     let mut on_progress = |p: Progress| match p {
         Progress::Rasterizing { page, total } => {
             let _ = app_for_progress.emit("ocr://rasterizing", RasterizeProgress { page, total });
+        }
+        Progress::PdfRendering { completed, total } => {
+            let _ = app_for_progress.emit(
+                "ocr://status",
+                StatusMsg {
+                    message: format!("rendering layout PDF… {completed}/{total} pages"),
+                },
+            );
         }
         Progress::Page { page, total } => {
             if !buf.is_empty() {
@@ -116,6 +127,7 @@ pub(crate) fn process_single_input(
         duration_ms: Some(started.elapsed().as_millis() as u64),
         backend: backend_label.to_string(),
         output_mode: output_mode_label.to_string(),
+        ..Default::default()
     };
 
     let should_cancel = || state.cancel.load(Ordering::SeqCst);
@@ -140,6 +152,11 @@ pub(crate) fn process_single_input(
 
     let out = match outcome {
         _ if should_cancel() => {
+            if let Ok(out) = &outcome {
+                if let Some(dir) = &out.kept_images {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
             if let Some(j) = &job {
                 let _ =
                     store::finish_job(&j.id, "failed", "", "stopped by user", &make_metrics(None));
@@ -166,18 +183,20 @@ pub(crate) fn process_single_input(
             },
         );
     }
-    let _ = app.emit(
-        "ocr://done",
-        OcrDone {
-            markdown: out.combined.clone(),
-        },
-    );
-
     let base_stem = input_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("output");
 
+    let mut artifacts = Vec::new();
+    let mut warnings: Vec<String> = out
+        .pdf_diagnostics
+        .iter()
+        .map(|d| match d.page {
+            Some(page) => format!("Page {page} [{}]: {}", d.code, d.message),
+            None => format!("{}: {}", d.code, d.message),
+        })
+        .collect();
     let (job_status, job_out, job_err): (&str, String, String) = if out_dir.as_os_str().is_empty()
         && out_file.is_none()
     {
@@ -185,20 +204,34 @@ pub(crate) fn process_single_input(
         // non-empty out_dir): nothing written; carry the combined
         // text so the review pane can still preview it.
         *combined_acc = out.combined.clone();
+        if opts.save_layout_pdf {
+            warnings.push("PDF was not saved: no output directory was selected".into());
+        }
         ("done", String::new(), String::new())
     } else {
-        // Version the stem so re-OCR'ing the same PDF never overwrites a prior
-        // run's output (the CLI keeps deterministic overwrite; this is GUI-only).
-        // Only the default `{stem}.md` path is versioned; an explicit `out_file`
-        // is the name the user chose, so it is left to overwrite as they asked.
-        let versioned_stem;
-        let stem: &str = if out_file.is_none() {
-            versioned_stem = next_free_stem(out_dir, base_stem, mode);
-            &versioned_stem
-        } else {
-            base_stem
+        let set = match output_set(out_dir, out_file, base_stem, mode, opts.save_layout_pdf) {
+            Ok(set) => set,
+            Err(e) => {
+                if let Some(j) = &job {
+                    let _ = store::finish_job(
+                        &j.id,
+                        "failed",
+                        "",
+                        &e,
+                        &make_metrics(Some(out.pages.len() as u32)),
+                    );
+                    emit_jobs_changed(app);
+                }
+                return Err(e);
+            }
         };
-        match unlocr::write_markdown_output(mode, out_dir, out_file.map(Path::new), stem, &out) {
+        match unlocr::write_markdown_output(
+            mode,
+            &set.directory,
+            Some(&set.primary),
+            &set.stem,
+            &out,
+        ) {
             Ok(paths) => {
                 // Allowlist every written file (single: 1, pages: N,
                 // both: N+1) so read_text_file can serve any of them.
@@ -208,7 +241,9 @@ pub(crate) fn process_single_input(
                 let abs_strings: Vec<String> = paths
                     .iter()
                     .map(|p| {
-                        if p.is_absolute() {
+                        if let Ok(canonical) = std::fs::canonicalize(p) {
+                            canonical.display().to_string()
+                        } else if p.is_absolute() {
                             p.display().to_string()
                         } else {
                             cwd.clone()
@@ -228,6 +263,22 @@ pub(crate) fn process_single_input(
                 // Primary path for the job row: combined file first
                 // (single/both) or the first page file (pages).
                 let primary = abs_strings.first().cloned().unwrap_or_default();
+                artifacts.extend(abs_strings.iter().map(|path| Artifact {
+                    kind: ArtifactKind::Primary,
+                    path: path.clone(),
+                }));
+                if let Some(bytes) = &out.layout_pdf {
+                    match write_pdf_bytes(&set.pdf, bytes) {
+                        Ok(()) => artifacts.push(Artifact {
+                            kind: ArtifactKind::LayoutPdf,
+                            path: std::fs::canonicalize(&set.pdf)
+                                .unwrap_or_else(|_| set.pdf.clone())
+                                .display()
+                                .to_string(),
+                        }),
+                        Err(e) => warnings.push(format!("PDF save failed: {e}")),
+                    }
+                }
                 results.extend(abs_strings);
                 *combined_acc = out.combined.clone();
                 ("done", primary, String::new())
@@ -241,60 +292,151 @@ pub(crate) fn process_single_input(
 
     if let Some(j) = &job {
         let page_count = Some(out.pages.len() as u32);
-        let _ = store::finish_job(
-            &j.id,
-            job_status,
-            &job_out,
-            &job_err,
-            &make_metrics(page_count),
-        );
+        let mut metrics = make_metrics(page_count);
+        metrics.artifacts = artifacts.clone();
+        metrics.warnings = warnings.clone();
+        if let Err(e) = store::finish_job(&j.id, job_status, &job_out, &job_err, &metrics) {
+            warnings.push(format!("Could not persist run artifacts: {e}"));
+        }
         emit_jobs_changed(app);
     }
 
     if job_status == "failed" {
         return Err(job_err);
     }
-
+    artifacts_acc.extend(artifacts);
+    warnings_acc.extend(warnings);
+    let _ = app.emit(
+        "ocr://done",
+        OcrDone {
+            markdown: out.combined.clone(),
+        },
+    );
     Ok(Some(()))
 }
 
-/// Pick an output stem that does not collide with an existing run's output in
-/// `out_dir`, so re-OCR'ing the same PDF versions (`foo`, `foo-2`, `foo-3`, ...)
-/// instead of overwriting. The collision target depends on `mode`: Single/Both
-/// write `{stem}.md`, Pages (and Both) write a `{stem}/` folder, so a free stem
-/// must clear whichever the mode uses. Returns the base stem when nothing exists.
-///
-// ponytail: TOCTOU-racy scan (a stem free at check time could be taken before the
-// write), but GUI runs are serialized (one warm model, sequential batch), so two
-// runs never race the same out_dir. Per-run-id naming would be the fix if that
-// changes.
-fn next_free_stem(out_dir: &Path, base: &str, mode: OutputMode) -> String {
-    let wants_file = matches!(mode, OutputMode::Single | OutputMode::Both);
-    let wants_folder = matches!(mode, OutputMode::Pages | OutputMode::Both);
-    let is_free = |stem: &str| {
-        let file_ok = !wants_file || !out_dir.join(format!("{stem}.md")).exists();
-        let folder_ok = !wants_folder || !out_dir.join(stem).exists();
-        file_ok && folder_ok
+struct OutputSet {
+    directory: PathBuf,
+    primary: PathBuf,
+    pdf: PathBuf,
+    stem: String,
+}
+
+fn output_set(
+    directory: &Path,
+    explicit: Option<&str>,
+    base: &str,
+    mode: OutputMode,
+    pdf: bool,
+) -> Result<OutputSet, String> {
+    let original = unlocr::resolve_output_path(directory, explicit.map(Path::new), base);
+    let original = if original.is_absolute() {
+        original
+    } else {
+        std::env::current_dir()
+            .map_err(|e| e.to_string())?
+            .join(original)
     };
-    if is_free(base) {
-        return base.to_string();
+    let directory = original
+        .parent()
+        .ok_or("Output has no parent")?
+        .to_path_buf();
+    let base = original
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or("Invalid output filename")?;
+    if base == "." || base == ".." {
+        return Err("Invalid output stem".into());
     }
-    // Start at -2 (the base is "-1"); cap the scan defensively so a pathological
-    // dir can never spin forever.
-    for n in 2..100_000u32 {
-        let candidate = format!("{base}-{n}");
-        if is_free(&candidate) {
-            return candidate;
+    let ext = original
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("md");
+    for n in 1..100_000 {
+        let stem = if n == 1 {
+            base.to_string()
+        } else {
+            format!("{base}-{n}")
+        };
+        let primary = directory.join(format!("{stem}.{ext}"));
+        let pdf_path = directory.join(format!("{stem}.ocr.pdf"));
+        let occupied = |p: &Path| !matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        if (matches!(mode, OutputMode::Single | OutputMode::Both) && occupied(&primary))
+            || (matches!(mode, OutputMode::Pages | OutputMode::Both)
+                && occupied(&directory.join(&stem)))
+            || (pdf && (occupied(&pdf_path) || primary == pdf_path))
+        {
+            continue;
         }
+        return Ok(OutputSet {
+            directory,
+            primary,
+            pdf: pdf_path,
+            stem,
+        });
     }
-    // Fallback: overwrite the base rather than loop (unreachable in practice).
-    base.to_string()
+    Err("Too many output filename collisions".into())
+}
+
+fn write_pdf_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    unlocr::pdf_export::write_pdf_bytes(path, bytes, &|| false).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+fn next_free_stem(out_dir: &Path, base: &str, mode: OutputMode) -> String {
+    output_set(out_dir, None, base, mode, false).unwrap().stem
 }
 
 #[cfg(test)]
 mod tests {
-    use super::next_free_stem;
+    use super::{next_free_stem, output_set, write_pdf_bytes};
     use unlocr::OutputMode;
+
+    #[test]
+    fn output_set_versions_pdf_primary_and_pages_together_even_for_explicit_names() {
+        for mode in [OutputMode::Single, OutputMode::Pages, OutputMode::Both] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("chosen.ocr.pdf"), b"previous PDF").unwrap();
+            let set = output_set(dir.path(), Some("chosen.txt"), "source", mode, true).unwrap();
+            assert_eq!(set.stem, "chosen-2");
+            assert_eq!(set.primary, dir.path().join("chosen-2.txt"));
+            assert_eq!(set.pdf, dir.path().join("chosen-2.ocr.pdf"));
+            assert_eq!(
+                std::fs::read(dir.path().join("chosen.ocr.pdf")).unwrap(),
+                b"previous PDF"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_output_never_overwrites_source_and_pdf_commit_is_no_clobber() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.pdf");
+        std::fs::write(&source, b"source document").unwrap();
+        let set = output_set(
+            dir.path(),
+            source.to_str(),
+            "source",
+            OutputMode::Both,
+            true,
+        )
+        .unwrap();
+        assert_eq!(set.primary, dir.path().join("source-2.pdf"));
+        assert_eq!(set.pdf, dir.path().join("source-2.ocr.pdf"));
+        write_pdf_bytes(&set.pdf, b"first").unwrap();
+        assert!(write_pdf_bytes(&set.pdf, b"replacement").is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), b"source document");
+        assert_eq!(std::fs::read(&set.pdf).unwrap(), b"first");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlinks_reserve_the_whole_output_set() {
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("missing", dir.path().join("report.ocr.pdf")).unwrap();
+        let set = output_set(dir.path(), None, "report", OutputMode::Both, true).unwrap();
+        assert_eq!(set.stem, "report-2");
+    }
 
     #[test]
     fn next_free_stem_empty_dir_returns_base() {

@@ -204,6 +204,7 @@ export function readRunOptions() {
     dpi: numOr(dpiEl, DEFAULT_DPI),
     maxTokens: numOr(maxTokensEl, DEFAULT_MAX_TOKENS),
     keepImages: !!(keepImagesEl && keepImagesEl.checked),
+    saveLayoutPdf: !!document.getElementById("optSaveLayoutPdf")?.checked,
     prompt: promptOr(promptEl, taskPrompt),
     // 0 is the meaningful default (deterministic OCR), so use the DRY-style
     // "0 is real" parse rather than repeatPenalty's "blank/0 -> null".

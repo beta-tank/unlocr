@@ -36,6 +36,7 @@ import { wirePageSelection, renderEffectiveSummary } from "./options.js";
 import { preflightOnLoad } from "./ocr-events.js";
 import { parentDirOf, splitPath } from "./paths.js";
 import { FILE_DIALOG_FILTERS } from "./formats.js";
+import { wirePdfExport } from "./pdf_export.js";
 
 // Derive the default output filename for a single PDF: <stem>.md (mirrors the
 // backend's blank-filename default). Strips the last extension off the basename.
@@ -49,6 +50,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const library = makeLibrary();
   const board = makeBoard();
   wireRail(library, board, wireModelFilesTable);
+  wirePdfExport();
 
   const ui = makeUi();
   const rail = makeFileRail();

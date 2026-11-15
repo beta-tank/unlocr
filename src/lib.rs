@@ -5,10 +5,12 @@
 
 /// Input expansion: file/dir/glob resolution, PDF and image detection.
 pub mod inputs;
+pub mod layout;
 /// Model management and caching utilities.
 pub mod model;
 /// PDF rendering and processing utilities.
 pub mod pdf;
+pub mod pdf_export;
 /// System check and preflight diagnostics.
 pub mod preflight;
 /// OCR server management.

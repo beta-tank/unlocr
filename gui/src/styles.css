@@ -1068,6 +1068,42 @@ button {
    Read-only surface for the produced {stem}.md. The pane fetches the file written
    by the OCR command (path returned) and renders its source, so the user reads the
    real on-disk result, not a transient in-memory copy. Non-editable. */
+.ocr-artifacts {
+  box-sizing: border-box;
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  max-width: 100%;
+  max-height: min(40vh, 24rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  border-bottom: 1px solid var(--bd);
+  font-size: 12px;
+}
+.ocr-artifacts[hidden] { display: none; }
+.ocr-artifacts__title { margin: 0 0 6px; font-size: 13px; }
+.ocr-artifacts__source { margin: 0 0 8px; color: var(--dim); }
+.ocr-artifacts__actions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.ocr-artifacts__actions button { max-width: 100%; height: auto; min-height: 30px; white-space: normal; }
+.ocr-artifacts__error { max-height: 5rem; overflow: auto; color: var(--amber); }
+.ocr-artifacts summary { cursor: pointer; padding: 6px 0; }
+.ocr-artifacts__scroll {
+  min-width: 0;
+  max-width: 100%;
+  max-height: 14rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.ocr-artifacts__messages {
+  margin: 4px 0 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+.ocr-artifacts--history { grid-column: 1 / -1; }
+
 .md-pane {
   display: flex;
   flex-direction: column;
@@ -2150,3 +2186,22 @@ button {
 @media (prefers-reduced-motion: reduce) {
   .startup-status__spinner { animation: none; }
 }
+/* Standalone layout PDF export */
+.layout-export { overflow: auto; }
+.layout-export__body { padding: 20px; max-width: 1100px; }
+.layout-export__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 16px 0; }
+.layout-export__toolbar .opts__field { min-width: 170px; }
+.layout-export__hint { opacity: .75; font-size: .9em; line-height: 1.5; }
+.layout-export__documents { display: grid; gap: 14px; margin: 20px 0; }
+.layout-export__document { border: 1px solid var(--bd); border-radius: 8px; padding: 16px; }
+.layout-export__document h3 { margin: 0 0 8px; }
+.layout-export__path, .layout-export__error, .layout-export__document li { overflow-wrap: anywhere; white-space: pre-wrap; }
+.layout-export__mapping { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin: 12px 0; }
+.layout-export__mapping > span { flex: 1 1 180px; overflow-wrap: anywhere; }
+.layout-export__number { display: grid; gap: 4px; font-size: .9em; }
+.layout-export__number input { width: 95px; padding: 6px; color: inherit; background: var(--panel2); border: 1px solid var(--bd); border-radius: 4px; }
+.layout-export__status { font-weight: 600; }
+.layout-export__error, .layout-export__status--failed { color: var(--red); }
+.layout-export__document progress { width: min(100%, 320px); margin-right: 12px; }
+.layout-export__document details { margin-top: 12px; }
+.layout-export__document summary { cursor: pointer; }

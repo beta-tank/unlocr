@@ -27,6 +27,7 @@ pub(crate) async fn run_ocr(
     dpi: Option<u32>,
     prompt: Option<String>,
     keep_images: Option<bool>,
+    save_layout_pdf: Option<bool>,
     repeat_penalty: Option<f32>,
     dry_multiplier: Option<f32>,
     dry_base: Option<f32>,
@@ -60,6 +61,7 @@ pub(crate) async fn run_ocr(
         passwords,
         result_format.as_deref(),
     )?;
+    opts.save_layout_pdf = save_layout_pdf.unwrap_or(false);
 
     let out_dir = PathBuf::from(out_dir);
 
@@ -82,6 +84,8 @@ pub(crate) async fn run_ocr(
             .ok_or("load a model first")?;
 
         let mut results = Vec::with_capacity(inputs.len());
+        let mut artifacts = Vec::new();
+        let mut warnings = Vec::new();
         // Accumulates the combined markdown of the processed input(s) so the
         // frontend can render a preview in `pages` mode (no combined file there).
         let mut combined_acc = String::new();
@@ -131,6 +135,8 @@ pub(crate) async fn run_ocr(
                     &pdftoppm,
                     &mut results,
                     &mut combined_acc,
+                    &mut artifacts,
+                    &mut warnings,
                 ) {
                     Ok(Some(())) => {}
                     Ok(None) => {
@@ -167,6 +173,8 @@ pub(crate) async fn run_ocr(
             paths: results,
             combined: combined_acc,
             effective_config,
+            artifacts,
+            warnings,
         })
     })
     .await;

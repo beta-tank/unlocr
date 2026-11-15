@@ -27,6 +27,11 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": {
+      "../../assets/fonts/OFL.txt": "licenses/fonts/OFL.txt",
+      "../../assets/fonts/STIX-OFL.txt": "licenses/fonts/STIX-OFL.txt",
+      "../../assets/fonts/README.md": "licenses/fonts/README.md"
+    },
     "linux": {
       "deb": {
         "depends": ["poppler-utils"],
