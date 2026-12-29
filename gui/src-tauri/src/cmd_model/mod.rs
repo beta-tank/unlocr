@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use unlocr::server::{free_port, RemoteEndpoint, Server};
 use unlocr::{OcrOptions, Progress};
 
-use crate::state::{AppState, Backend, LoadedModel};
+use crate::state::{public_endpoint_url, AppState, Backend, EffectiveModelConfig, LoadedModel};
 
 mod cache;
 pub(crate) use cache::{
@@ -26,8 +26,9 @@ pub(crate) struct ModelStatus {
     pub loaded: bool,
     /// "local" | "remote" | "" when nothing is loaded.
     pub mode: String,
-    /// Display label ("Unlimited-OCR Q8_0" / the remote URL), empty when unloaded.
+    /// Display label ("Unlimited-OCR-2 Q8_0" / the remote URL), empty when unloaded.
     pub label: String,
+    pub effective_config: Option<EffectiveModelConfig>,
 }
 
 /// Payload for the `ocr://progress` event.
@@ -72,7 +73,15 @@ pub(crate) async fn load_model(
     chat_template: Option<String>,
     model_file: Option<String>,
     mmproj_file: Option<String>,
+    vision_mode: Option<String>,
+    remote_profile: Option<unlocr::server::ProtocolProfile>,
+    sglang: Option<unlocr::server::SglangOcr2Config>,
 ) -> Result<ModelStatus, String> {
+    let (remote_profile, sglang) = if mode == "remote" {
+        resolve_remote_profile(remote_profile.unwrap_or_default(), sglang, model.as_deref())?
+    } else {
+        (unlocr::server::ProtocolProfile::PinnedLlama, None)
+    };
     let llama_override = llama_bin
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from);
@@ -85,21 +94,25 @@ pub(crate) async fn load_model(
     if mode != "remote" && mmproj_override.is_some() && model_override.is_none() {
         return Err("mmproj_file requires model_file".to_string());
     }
-    let chat_template = chat_template.filter(|s| !s.trim().is_empty());
-    if image_max_tokens == Some(0) {
-        return Err("image_max_tokens must be greater than 0".to_string());
+    if !matches!(mode.as_str(), "local" | "remote" | "llamacpp") {
+        return Err("mode must be local or remote".into());
     }
+    let (vision_mode, image_max_tokens, chat_template) = resolve_load_options(
+        mode == "remote",
+        model_override.is_some(),
+        vision_mode.as_deref(),
+        image_max_tokens,
+        chat_template,
+    )?;
 
     let res = tauri::async_runtime::spawn_blocking(move || -> Result<ModelStatus, String> {
         {
             let state = app.state::<AppState>();
             let mut g = state.model.lock().unwrap_or_else(|p| p.into_inner());
             *g = None;
-            *state.server_pid.lock().unwrap_or_else(|p| p.into_inner()) = None;
         }
 
-        let mut pid: Option<u32> = None;
-        let (backend, label, mode_out, pdftoppm) = match mode.as_str() {
+        let (backend, label, mode_out, pdftoppm, effective_config) = match mode.as_str() {
             "remote" => {
                 let base = base_url.unwrap_or_default().trim().to_string();
                 if base.is_empty() {
@@ -107,9 +120,9 @@ pub(crate) async fn load_model(
                 }
                 let pdftoppm = unlocr::preflight::pdftoppm().map_err(|e| e.to_string())?;
                 eprintln!(
-                    "[load_model] remote mode: Unlimited-OCR / DeepSeek-OCR is only known to run \
-                     on llama.cpp (PR #17400), vLLM, and SGLang. Ollama / LM Studio do not support \
-                     these OCR models; gateways (litellm/vLLM) need a model name set."
+                    "[load_model] remote mode requires Unlimited-OCR-2 support on the server. \
+                     GGUF requires the patched llama-server; gateways (litellm/vLLM) need \
+                     a model name set."
                 );
                 let mut real_key = api_key.filter(|k| !k.trim().is_empty());
                 if let Some(ref k) = real_key {
@@ -129,11 +142,32 @@ pub(crate) async fn load_model(
                     base_url: base.clone(),
                     api_key: real_key,
                     model: model.filter(|m| !m.trim().is_empty()),
+                    profile: remote_profile,
+                    sglang,
                 };
                 if let Err(e) = ep.probe() {
                     eprintln!("[load_model] remote probe failed (continuing): {e}");
                 }
-                (Backend::Remote(ep), base, "remote".to_string(), pdftoppm)
+                let public_url = public_endpoint_url(&base);
+                let config = EffectiveModelConfig {
+                    mode: "remote".into(),
+                    base_url: Some(public_url.clone()),
+                    model: ep.model.clone(),
+                    remote_profile: ep.profile,
+                    sglang: ep.sglang.clone(),
+                    vision_mode: ep
+                        .sglang
+                        .as_ref()
+                        .map(|c| if c.crop_mode { "gundam" } else { "base" }.into()),
+                    ..Default::default()
+                };
+                (
+                    Backend::Remote(ep),
+                    public_url,
+                    "remote".to_string(),
+                    pdftoppm,
+                    config,
+                )
             }
             _ => {
                 // Build the download-progress sink FIRST: preflight::check now
@@ -197,21 +231,47 @@ pub(crate) async fn load_model(
                     chat_template.as_deref(),
                 )
                 .map_err(|e| e.to_string())?;
+                // Capture exact bytes at load time so history is reproducible even
+                // for external engines/custom GGUFs; not protocol verification.
+                let provenance = unlocr::server::ImageOcr::document_provenance(&srv);
+                let model_sha256 = provenance.model_sha256;
+                let projector_sha256 = provenance.projector_sha256;
+                let engine_sha256 = provenance.engine_sha256;
 
                 let _ = app.emit("ocr://server-ready", ServerReady { port });
-                pid = Some(srv.pid());
                 let label = match model_override.as_deref() {
                     Some(p) => p
                         .file_stem()
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "custom model".to_string()),
-                    None => format!("Unlimited-OCR {quant}"),
+                    None => format!("Unlimited-OCR-2 {quant}"),
+                };
+                let config = EffectiveModelConfig {
+                    mode: "local".into(),
+                    quant: model_override.is_none().then_some(quant),
+                    model: Some(label.clone()),
+                    base_url: None,
+                    model_file: Some(files.model.display().to_string()),
+                    mmproj_file: Some(files.mmproj.display().to_string()),
+                    mmproj_override: mmproj_override.as_ref().map(|p| p.display().to_string()),
+                    llama_bin_override: llama_override.as_ref().map(|p| p.display().to_string()),
+                    image_max_tokens,
+                    chat_template: chat_template.clone(),
+                    vision_mode: Some(vision_mode.clone()),
+                    remote_profile: unlocr::server::ProtocolProfile::PinnedLlama,
+                    protocol_verified: false,
+                    sglang: None,
+                    model_sha256,
+                    projector_sha256,
+                    engine_sha256,
+                    engine_path: Some(tools.llama_server.display().to_string()),
                 };
                 (
                     Backend::Local(srv),
                     label,
                     "local".to_string(),
                     tools.pdftoppm,
+                    config,
                 )
             }
         };
@@ -222,13 +282,11 @@ pub(crate) async fn load_model(
                 backend,
                 label: label.clone(),
                 mode: mode_out.clone(),
+                effective_config: effective_config.clone(),
             });
         }
         if let Ok(mut p) = state.pdftoppm.lock() {
             *p = Some(pdftoppm);
-        }
-        if let Some(p) = pid {
-            *state.server_pid.lock().unwrap_or_else(|p| p.into_inner()) = Some(p);
         }
         // Stamp last_used INSIDE the worker, right after the model is installed, so
         // the 60s idle-unload watcher can never observe a stale (pre-load)
@@ -241,6 +299,7 @@ pub(crate) async fn load_model(
             loaded: true,
             mode: mode_out,
             label,
+            effective_config: Some(effective_config),
         })
     })
     .await;
@@ -251,17 +310,10 @@ pub(crate) async fn load_model(
 #[tauri::command]
 pub(crate) fn unload_model(state: State<'_, AppState>) -> ModelStatus {
     // Dropping the Server handle IS the kill: `Server::Drop` kills+waits the
-    // owned Child (identity-safe). We deliberately do NOT also kill by pid here.
-    // The pid guard (`pid_is_llama`) checks only the comm name, not process
-    // identity, so on the rare path where the managed server already died and
-    // the OS recycled its pid to another llama-server, a pid kill would terminate
-    // that unrelated process. `stop_ocr` still uses the pid kill because a run
-    // holds the model lock for the whole batch and it cannot drop the Server;
-    // unload takes the lock and drops. The frontend flips the badge off + shows
-    // "stopping server…" around this call, so the unload is visually honest.
+    // owned Child (identity-safe). Stop only cancels the active HTTP request;
+    // explicitly unloading the model is what terminates the server.
     let mut g = state.model.lock().unwrap_or_else(|p| p.into_inner());
     *g = None;
-    *state.server_pid.lock().unwrap_or_else(|p| p.into_inner()) = None;
     // Clear last_used so a later load is not judged against a stale timestamp by
     // the idle-unload watcher (the watcher clears it on its own unload; an
     // explicit unload must too).
@@ -270,93 +322,173 @@ pub(crate) fn unload_model(state: State<'_, AppState>) -> ModelStatus {
         loaded: false,
         mode: String::new(),
         label: String::new(),
+        effective_config: None,
     }
 }
 
-/// Stop an in-flight run.
+/// Cancel the active HTTP/SSE request without unloading the model. The OCR client
+/// polls this flag even while waiting for headers/tokens and drops the response;
+/// llama-server treats the disconnect as cancellation of that generation task.
+/// No model lock here: the worker holds it throughout OCR.
 #[tauri::command]
 pub(crate) fn stop_ocr(state: State<'_, AppState>) {
     state.cancel.store(true, Ordering::SeqCst);
-    let pid = *state.server_pid.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(pid) = pid {
-        kill_llama_pid(pid);
-        *state.server_pid.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    }
-}
-
-/// True if `pid` is currently a llama-server process.
-fn pid_is_llama(pid: u32) -> bool {
-    #[cfg(unix)]
-    let out = std::process::Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "comm="])
-        .output();
-    #[cfg(windows)]
-    let out = std::process::Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => pid_names_llama(&String::from_utf8_lossy(&o.stdout)),
-        _ => false,
-    }
-}
-
-/// Whether a `ps -o comm=` / `tasklist` line names a llama-server process.
-fn pid_names_llama(proc_listing: &str) -> bool {
-    proc_listing
-        .lines()
-        .any(|l| l.to_ascii_lowercase().contains("llama-server"))
-}
-
-/// Kill the llama-server process by pid: SIGKILL on Unix, `taskkill /F` on
-/// Windows. No-op if the pid is stale or no longer a llama-server process
-/// (`pid_is_llama`). Used only by `stop_ocr`, which cancels an in-flight run
-/// without taking the model lock (a run holds it for the whole batch), so it
-/// cannot drop the `Server` and must kill out-of-band. `unload_model` drops the
-/// Server instead, whose `Drop` is the identity-safe kill on the owned Child.
-fn kill_llama_pid(pid: u32) {
-    if !pid_is_llama(pid) {
-        return;
-    }
-    #[cfg(unix)]
-    let _ = std::process::Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status();
-    #[cfg(windows)]
-    let _ = std::process::Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/F"])
-        .status();
 }
 
 /// Current load state for the titlebar badge + the Run OCR gate.
 #[tauri::command]
 pub(crate) fn model_status(state: State<'_, AppState>) -> ModelStatus {
     let g = state.model.lock().unwrap_or_else(|p| p.into_inner());
-    match g.as_ref().map(|lm| (lm.mode.clone(), lm.label.clone())) {
-        Some((mode, label)) => ModelStatus {
+    match g.as_ref() {
+        Some(lm) => ModelStatus {
             loaded: true,
-            mode,
-            label,
+            mode: lm.mode.clone(),
+            label: lm.label.clone(),
+            effective_config: Some(lm.effective_config.clone()),
         },
         None => ModelStatus {
             loaded: false,
             mode: String::new(),
             label: String::new(),
+            effective_config: None,
         },
     }
 }
 
+/// A profile is explicit wire policy, never proof of successful inference.
+fn resolve_remote_profile(
+    profile: unlocr::server::ProtocolProfile,
+    config: Option<unlocr::server::SglangOcr2Config>,
+    model: Option<&str>,
+) -> Result<
+    (
+        unlocr::server::ProtocolProfile,
+        Option<unlocr::server::SglangOcr2Config>,
+    ),
+    String,
+> {
+    if profile != unlocr::server::ProtocolProfile::SglangOcr2 {
+        return Ok((profile, None));
+    }
+    let config = config.ok_or("SGLang OCR2 requires the opaque Python-generated processor configuration and its server revision; select Generic OpenAI if unavailable")?;
+    if config.custom_logit_processor.trim().is_empty()
+        || config.processor_revision.trim().is_empty()
+        || model.is_none_or(|s| s.trim().is_empty())
+        || config.max_page_tokens == 0
+    {
+        return Err("SGLang OCR2 requires a nonempty processor, revision, served model name, and positive max_page_tokens".into());
+    }
+    Ok((profile, Some(config)))
+}
+
+/// Resolve load-time policy before spawning/downloading anything. Old numeric
+/// limits are ignored unless the caller explicitly selects expert mode.
+fn resolve_load_options(
+    remote: bool,
+    custom_gguf: bool,
+    vision_mode: Option<&str>,
+    image_max_tokens: Option<u32>,
+    chat_template: Option<String>,
+) -> Result<(String, Option<u32>, Option<String>), String> {
+    if remote {
+        return Ok(("auto".into(), None, None));
+    }
+    let vision = vision_mode.unwrap_or("auto");
+    let limit = match vision {
+        "auto" | "gundam" => None,
+        "base" => Some(273),
+        "expert" => image_max_tokens,
+        _ => return Err("vision_mode must be auto, base, gundam, or expert".into()),
+    };
+    let opts = OcrOptions {
+        image_max_tokens: limit,
+        ..Default::default()
+    };
+    opts.validate().map_err(|e| e.to_string())?;
+    let template = if custom_gguf {
+        chat_template.filter(|s| !s.trim().is_empty())
+    } else {
+        None // Stock v2 always uses its embedded template, including stale v1 settings.
+    };
+    Ok((vision.into(), limit, template))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::pid_names_llama;
+    use super::resolve_load_options;
 
-    /// The kill guard must fire only on a real llama-server listing.
     #[test]
-    fn pid_names_llama_matches_only_the_server() {
-        assert!(pid_names_llama("llama-server\n"));
-        assert!(pid_names_llama("/opt/homebrew/bin/llama-server\n"));
-        assert!(pid_names_llama("LLAMA-SERVER")); // case-insensitive
-        assert!(!pid_names_llama("")); // no such pid
-        assert!(!pid_names_llama("bash\n"));
-        assert!(!pid_names_llama("Terminal\n"));
+    fn explicit_sglang_requires_real_configuration_and_stays_unverified() {
+        use unlocr::server::{ProtocolProfile, SglangOcr2Config};
+        assert!(
+            super::resolve_remote_profile(ProtocolProfile::SglangOcr2, None, Some("served"))
+                .is_err()
+        );
+        let config = SglangOcr2Config {
+            custom_logit_processor: " opaque\nPython artifact ".into(),
+            processor_revision: "matching-wheel".into(),
+            crop_mode: false,
+            max_page_tokens: 8000,
+        };
+        assert!(super::resolve_remote_profile(
+            ProtocolProfile::SglangOcr2,
+            Some(config.clone()),
+            None
+        )
+        .is_err());
+        let (profile, applied) = super::resolve_remote_profile(
+            ProtocolProfile::SglangOcr2,
+            Some(config.clone()),
+            Some("served"),
+        )
+        .unwrap();
+        assert_eq!(
+            applied.unwrap().custom_logit_processor,
+            config.custom_logit_processor
+        );
+        assert!(!profile.capabilities().verified);
+        assert!(
+            super::resolve_remote_profile(ProtocolProfile::GenericOpenAi, Some(config), None)
+                .unwrap()
+                .1
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn stock_template_and_vision_ignore_stale_v1_controls() {
+        for (mode, expected) in [("auto", None), ("gundam", None), ("base", Some(273))] {
+            let (vision, limit, template) = resolve_load_options(
+                false,
+                false,
+                Some(mode),
+                Some(0),
+                Some("deepseek-ocr".into()),
+            )
+            .unwrap();
+            assert_eq!(vision, mode);
+            assert_eq!(limit, expected);
+            assert_eq!(template, None);
+        }
+        assert!(resolve_load_options(false, false, Some("expert"), Some(0), None).is_err());
+        assert!(resolve_load_options(false, false, Some("unknown"), None, None).is_err());
+    }
+
+    #[test]
+    fn custom_template_is_preserved_and_remote_ignores_local_controls() {
+        let (_, limit, template) = resolve_load_options(
+            false,
+            true,
+            Some("expert"),
+            Some(900),
+            Some("custom".into()),
+        )
+        .unwrap();
+        assert_eq!(limit, Some(900));
+        assert_eq!(template.as_deref(), Some("custom"));
+        assert_eq!(
+            resolve_load_options(true, true, Some("base"), Some(0), Some("custom".into())).unwrap(),
+            ("auto".into(), None, None)
+        );
     }
 }

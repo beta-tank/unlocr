@@ -1,0 +1,6 @@
+<BLOCK>text[50, 42, 504, 65]<FORK>SOURCE PAGE A - PORTRAIT
+<BLOCK>text[50, 69, 711, 93]<FORK>TABLE 1 CONTINUES ON THE NEXT PAGE.
+<BLOCK>text[50, 97, 711, 120]<FORK>THE SHARED PARAGRAPH STARTS ON THIS
+<MERGE>
+<BLOCK>text[50, 123, 375, 146]<FORK>PHYSICAL PAGE AND
+<BLOCK>table[55, 264, 684, 414]<FORK><table><tr><td>ITEM</td><td>VALUE</td></tr><tr><td>ALPHA</td><td>11</td></tr><tr><td>BETA</td><td>22</td></tr></table>

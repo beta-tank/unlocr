@@ -1,15 +1,15 @@
 //! On-demand dependency downloader.
 //!
 //! Fetches sha256-pinned release binaries and extracts them into the app cache
-//! (`<cache>/tools/<name>/`) so OCR + export work without a manual install. Resolved
-//! transparently afterward: `preflight::locate` also scans the cache tools dir, so
-//! existing callers find a downloaded tool with no change.
+//! (`<cache>/tools/<name>/`) so OCR + export work without a manual install. Managed
+//! llama-server builds use a release/patch/digest-specific subdirectory and an
+//! integrity-checked manifest; legacy unversioned executables are never managed.
 //!
 //! Two sources: OFFICIAL upstream releases (pandoc, poppler/pdftoppm on Windows) that
 //! we only reference by URL + sha256 (no redistribution, no GPL-bundling obligation);
-//! and unlocr's OWN patched `llama-server` (Unlimited-OCR R-SWA, llama.cpp PR #24975,
-//! unmerged upstream) hosted on a dedicated `llama-rswa-<date>` release, pinned on
-//! every platform that has one (mac arm64/x64, linux x64, win x64).
+//! and unlocr's patched `llama-server` (Unlimited-OCR-2, llama.cpp b11913 +
+//! `llama/unlimited-ocr2.patch`) hosted on a dedicated `llama-ocr2-b11913-<date>` release, pinned on
+//! every platform that has one (mac x64, linux x64, win x64; arm64 is unpublished).
 
 use crate::{Progress, Res};
 use std::fs;
@@ -19,6 +19,7 @@ use std::time::Duration;
 /// A pinned downloadable tool: where to fetch it, the sha256 to verify the asset
 /// against, and the executable filename to resolve inside the extracted archive.
 /// Versioned by the URL; bump `url` + `sha256` together when upgrading.
+#[derive(Clone, Copy)]
 struct ToolPin {
     /// Stable name the GUI + `locate` use: "pandoc" | "pdftoppm" | "llama-server".
     name: &'static str,
@@ -27,115 +28,12 @@ struct ToolPin {
     sha256: &'static str,
     /// Executable filename to find within the extracted tree.
     exe: &'static str,
+    managed: Option<managed::BuildIdentity>,
 }
 
-// Pins are per (OS, arch); only the set matching THIS build is compiled. Bump `url` +
-// `sha256` together when upgrading (the sha256 is the release asset's digest).
-//
-// Windows x86_64: pandoc, poppler (pdftoppm), llama-server; all .zip with the exe
-// (+ DLLs) inside. macOS (per-arch): pandoc + llama-server; poppler has no standalone
-// macOS binary, left to Homebrew. Linux x86_64: llama-server only (poppler stays a
-// deb/rpm/apt/dnf dep). Other targets: nothing auto-downloads. The llama-server pins
-// point at unlocr's own `llama-rswa-<date>` release (see the module doc + the PIN-bump
-// checklist in CLAUDE.md); the rest are official upstream releases.
-
-#[cfg(not(test))]
-#[cfg(target_os = "windows")]
-const PINS: &[ToolPin] = &[
-    ToolPin {
-        name: "pandoc",
-        url: "https://github.com/jgm/pandoc/releases/download/3.10/pandoc-3.10-windows-x86_64.zip",
-        sha256: "bb808d00fd58762299d64582a9b4c3e4b106cd929e62c5f19bcdcb496f1e54ae",
-        exe: "pandoc.exe",
-    },
-    ToolPin {
-        name: "pdftoppm",
-        url: "https://github.com/oschwartz10612/poppler-windows/releases/download/v26.02.0-0/Release-26.02.0-0.zip",
-        sha256: "993e4a94376ed712fafc7058d724ea0b943d118bbd2305cd9ed55174eb85cda5",
-        exe: "pdftoppm.exe",
-    },
-    ToolPin {
-        // unlocr's OWN patched CPU build (Unlimited-OCR R-SWA, llama.cpp PR #24975),
-        // hosted on a dedicated `llama-rswa-<date>` release. Stock upstream builds
-        // lack R-SWA (the PR is unmerged), so we can't point at ggml-org here. GPU
-        // variants (CUDA/Vulkan/HIP) are a per-driver matrix left to manual install.
-        name: "llama-server",
-        url: "https://github.com/whit3rabbit/unlocr/releases/download/llama-rswa-20260704/llama-rswa-20260704-win-x64.zip",
-        sha256: "0d63ee83ace72fe7a660cdeca1adbd07f18bc194d617af0d689929806585a8ae",
-        exe: "llama-server.exe",
-    },
-];
-
-#[cfg(not(test))]
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const PINS: &[ToolPin] = &[
-    ToolPin {
-        name: "pandoc",
-        url: "https://github.com/jgm/pandoc/releases/download/3.10/pandoc-3.10-arm64-macOS.zip",
-        sha256: "d9cad01d96ae774a0dc8c8c45bb1ad3e4c5ff2cc2e24f45958f5f9b7974aee34",
-        exe: "pandoc",
-    },
-    // unlocr's patched Metal build (Unlimited-OCR R-SWA, PR #24975), .zip-repackaged.
-    ToolPin {
-        name: "llama-server",
-        url: "https://github.com/whit3rabbit/unlocr/releases/download/llama-rswa-20260704/llama-rswa-20260704-macos-arm64.zip",
-        sha256: "f0deb0fcde61078a637086d23111699950654c2de790381cc041b8a382701a72",
-        exe: "llama-server",
-    },
-];
-
-#[cfg(not(test))]
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-const PINS: &[ToolPin] = &[
-    ToolPin {
-        name: "pandoc",
-        url: "https://github.com/jgm/pandoc/releases/download/3.10/pandoc-3.10-x86_64-macOS.zip",
-        sha256: "6334f4d9af7c9e37e761dfad56fa5507685f6d29724ebf31c4be6d5c654a3161",
-        exe: "pandoc",
-    },
-    // unlocr's patched CPU build (Unlimited-OCR R-SWA, PR #24975), .zip-repackaged.
-    ToolPin {
-        name: "llama-server",
-        url: "https://github.com/whit3rabbit/unlocr/releases/download/llama-rswa-20260704/llama-rswa-20260704-macos-x64.zip",
-        sha256: "c8997ccbdfbb84967d5aeb1a14ca9c818beb075ccc3a193337455652c236ed82",
-        exe: "llama-server",
-    },
-];
-
-// Linux x86_64: only llama-server is auto-downloaded (unlocr's patched CPU build,
-// Unlimited-OCR R-SWA, PR #24975). poppler stays a deb/rpm/apt/dnf dep.
-#[cfg(not(test))]
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const PINS: &[ToolPin] = &[ToolPin {
-    name: "llama-server",
-    url: "https://github.com/whit3rabbit/unlocr/releases/download/llama-rswa-20260704/llama-rswa-20260704-linux-x64.zip",
-    sha256: "cfbfe7678162714bab126ecb8c1478fc016d4d8b25ee8ea85ecf79b88fc4f230",
-    exe: "llama-server",
-}];
-
-// Any other target (linux non-x86_64, etc.): nothing is auto-downloaded.
-#[cfg(not(test))]
-#[cfg(not(any(
-    target_os = "windows",
-    all(
-        target_os = "macos",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    ),
-    all(target_os = "linux", target_arch = "x86_64")
-)))]
-const PINS: &[ToolPin] = &[];
-
-#[cfg(test)]
-const PINS: &[ToolPin] = &[ToolPin {
-    name: "pandoc",
-    url: "https://github.com/jgm/pandoc/releases/download/3.10/pandoc-3.10-arm64-macOS.zip",
-    sha256: "d9cad01d96ae774a0dc8c8c45bb1ad3e4c5ff2cc2e24f45958f5f9b7974aee34",
-    exe: if cfg!(target_os = "windows") {
-        "pandoc.exe"
-    } else {
-        "pandoc"
-    },
-}];
+mod managed;
+mod pins;
+use pins::PINS;
 
 /// `<cache>/tools`: the dir holding downloaded tool trees.
 pub fn tools_dir(cache: &Path) -> PathBuf {
@@ -146,13 +44,70 @@ pub fn tools_dir(cache: &Path) -> PathBuf {
 /// The GUI uses this to decide whether to show a direct Download button vs a package-
 /// manager action/hint.
 pub fn downloadable() -> Vec<&'static str> {
-    PINS.iter().map(|t| t.name).collect()
+    PINS.iter()
+        .filter(|t| pin_available(t))
+        .map(|t| t.name)
+        .collect()
 }
 
-/// Find an executable named `exe` anywhere under `dir` (bounded-depth walk). Used both
-/// to short-circuit `ensure_tool` when a tool is already extracted and by
-/// `preflight::locate` to resolve a downloaded tool by name. Returns None if `dir` is
-/// absent or the file is not found.
+fn pin_available(pin: &ToolPin) -> bool {
+    pin.sha256.len() == 64
+        && pin.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        && pin.sha256.bytes().any(|b| b != b'0')
+}
+
+/// Why a managed OCR 2 build cannot be downloaded on this target, if unavailable.
+/// Purely local metadata: this never probes a release or starts a download.
+pub fn managed_llama_unavailable_reason() -> Option<String> {
+    match PINS.iter().find(|p| p.name == "llama-server") {
+        Some(pin) if pin_available(pin) => None,
+        Some(pin) => Some(format!(
+            "managed Unlimited-OCR-2 llama-server is unavailable on this platform: \
+             {} has no published asset with a verified SHA256; use --llama-bin with a \
+             compatible OCR 2 build (external, unverified)",
+            pin.url.rsplit('/').next().unwrap_or(pin.url)
+        )),
+        None => Some(
+            "managed Unlimited-OCR-2 llama-server is not available for this OS/architecture; \
+             use --llama-bin with a compatible OCR 2 build (external, unverified)"
+                .into(),
+        ),
+    }
+}
+
+/// Passive cache lookup. For llama-server, requires the current release/patch
+/// manifest, pinned archive, and matching executable bytes. Old unversioned caches
+/// and incomplete/corrupt installs are ignored. Never downloads or modifies files.
+pub fn find_cached_tool(cache: &Path, name: &str) -> Option<PathBuf> {
+    let pin = PINS.iter().find(|p| p.name == name)?;
+    find_cached_pin(cache, pin)
+}
+
+fn find_cached_pin(cache: &Path, pin: &ToolPin) -> Option<PathBuf> {
+    if !pin_available(pin) {
+        return None;
+    }
+    let dir = cache_path(cache, pin);
+    if pin.managed.is_some() {
+        managed::verify(&dir, pin).ok()
+    } else {
+        find_exe(&dir, pin.exe)
+    }
+}
+
+fn cache_path(cache: &Path, pin: &ToolPin) -> PathBuf {
+    let dir = tools_dir(cache).join(pin.name);
+    match pin.managed {
+        Some(identity) => dir
+            .join(identity.release_tag)
+            .join(format!("{}-{}", identity.patch_revision, pin.sha256)),
+        None => dir,
+    }
+}
+
+/// Find an executable named `exe` anywhere under `dir` (bounded-depth walk).
+/// This is a raw filesystem helper, not managed-build verification; use
+/// `find_cached_tool` for cache resolution. Returns None if absent.
 pub fn find_exe(dir: &Path, exe: &str) -> Option<PathBuf> {
     fn walk(dir: &Path, exe: &str, depth: usize) -> Option<PathBuf> {
         if depth > 6 {
@@ -182,14 +137,19 @@ pub fn find_exe(dir: &Path, exe: &str) -> Option<PathBuf> {
 /// Ensure tool `name` is present in the cache, downloading + extracting it on first
 /// use, and return the path to its executable. Idempotent: a second call finds the
 /// already-extracted exe and does no network IO. Only tools in `PINS` for this build's
-/// OS+arch can be fetched (Windows: all three; macOS: pandoc; Linux: none); anything
-/// else errors with a package-manager hint. The asset is verified against its pinned
-/// sha256 before extraction (supply-chain guard); a mismatch is rejected.
+/// OS+arch can be fetched; unpublished/placeholder pins are refused before network
+/// IO. The asset is verified against its pinned sha256 before extraction. Managed
+/// llama builds additionally verify their manifest, archive, and executable on reuse.
 pub fn ensure_tool(
     cache: &Path,
     name: &str,
     on_progress: &mut dyn FnMut(Progress),
 ) -> Res<PathBuf> {
+    if name == "llama-server" {
+        if let Some(reason) = managed_llama_unavailable_reason() {
+            return Err(reason.into());
+        }
+    }
     let pin = PINS.iter().find(|t| t.name == name).ok_or_else(|| {
         format!(
             "{name} is not available for auto-download on this platform; install it with your \
@@ -197,8 +157,16 @@ pub fn ensure_tool(
         )
     })?;
 
-    let dir = tools_dir(cache).join(name);
-    if let Some(p) = find_exe(&dir, pin.exe) {
+    ensure_pin(cache, pin, on_progress)
+}
+
+fn ensure_pin(cache: &Path, pin: &ToolPin, on_progress: &mut dyn FnMut(Progress)) -> Res<PathBuf> {
+    if !pin_available(pin) {
+        return Err(format!("{} has no published asset with a verified SHA256", pin.name).into());
+    }
+    let name = pin.name;
+    let dir = cache_path(cache, pin);
+    if let Some(p) = find_cached_pin(cache, pin) {
         return Ok(p); // already extracted
     }
 
@@ -215,28 +183,37 @@ pub fn ensure_tool(
 
     download_to_file(pin.url, &zip_file_path, name, pin.sha256, on_progress)?;
 
-    extract_zip(&zip_file_path, &tmp_path)?;
-
-    // Delete the raw download zip file so it is not moved to the final directory
-    let _ = fs::remove_file(&zip_file_path);
-
-    if find_exe(&tmp_path, pin.exe).is_none() {
-        return Err(format!("{} not found in the extracted {name} archive", pin.exe).into());
+    // Keep managed metadata outside the extracted tree, so an archive cannot
+    // overwrite its own integrity evidence or manifest.
+    let extract_path = if pin.managed.is_some() {
+        tmp_path.join("payload")
+    } else {
+        tmp_path.clone()
+    };
+    extract_zip(&zip_file_path, &extract_path)?;
+    let exe = find_exe(&extract_path, pin.exe)
+        .ok_or_else(|| format!("{} not found in the extracted {name} archive", pin.exe))?;
+    let relative_exe = exe.strip_prefix(&tmp_path)?.to_path_buf();
+    if pin.managed.is_some() {
+        managed::write_manifest(&tmp_path, pin, &relative_exe)?;
+        managed::verify(&tmp_path, pin)?;
+    } else {
+        fs::remove_file(&zip_file_path)?;
     }
 
+    fs::create_dir_all(dir.parent().ok_or("tool cache has no parent")?)?;
+    // A concurrent installer may have completed while this download was running.
+    if let Some(p) = find_cached_pin(cache, pin) {
+        return Ok(p);
+    }
     if dir.exists() {
         fs::remove_dir_all(&dir)?;
     }
     fs::rename(&tmp_path, &dir)?;
     let _ = tmp_dir.keep(); // prevent drop-cleanup since rename succeeded
 
-    find_exe(&dir, pin.exe).ok_or_else(|| {
-        format!(
-            "{} not found in the extracted {name} archive after renaming",
-            pin.exe
-        )
-        .into()
-    })
+    find_cached_pin(cache, pin)
+        .ok_or_else(|| format!("{name} cache verification failed after installation").into())
 }
 
 #[cfg(test)]
@@ -262,7 +239,7 @@ fn download_to_file(
         if let Some(res) = mock {
             let bytes = res?;
             fs::write(dest, bytes)?;
-            return Ok(());
+            return verify_download(dest, name, expected);
         }
     }
 
@@ -318,6 +295,10 @@ fn download_to_file(
         Ok::<(), Box<dyn std::error::Error>>(())
     })?;
 
+    verify_download(dest, name, expected)
+}
+
+fn verify_download(dest: &Path, name: &str, expected: &str) -> Res<()> {
     let actual = crate::model::file_sha256(dest)?;
     if !actual.eq_ignore_ascii_case(expected) {
         return Err(format!(

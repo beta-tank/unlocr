@@ -1,0 +1,18 @@
+{#- Unlimited-OCR-2: the vendor prompt is "<PAGE><image>" per page + "Multi page parsing.".
+    llama-server puts a media marker "<__media_" + random + "__>" where each image goes (llama-mtmd-cli:
+    "<__media__>"): put <PAGE> before every marker once by its fixed prefix, and give a message that ends with an
+    image the trained instruction (an image-only prompt also crashes the community patch).
+    Only user turns are rendered; the model is single-turn OCR. -#}
+{%- for m in messages -%}
+{%- if m['role'] == 'user' -%}
+{%- if m['content'] is string -%}
+{%- set c = m['content'] -%}
+{%- else -%}
+{%- set ns = namespace(c='') -%}
+{%- for p in m['content'] -%}{%- if p['text'] is defined -%}{%- set ns.c = ns.c + p['text'] -%}{%- endif -%}{%- endfor -%}
+{%- set c = ns.c -%}
+{%- endif -%}
+{{- c | replace('<PAGE><__media_', '<__media_') | replace('<__media_', '<PAGE><__media_') -}}
+{%- if (c | trim).endswith('__>') -%}Multi page parsing.{%- endif -%}
+{%- endif -%}
+{%- endfor -%}

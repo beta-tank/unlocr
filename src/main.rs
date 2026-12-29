@@ -1,6 +1,6 @@
 // unlocr: thin CLI wrapping llama.cpp's llama-server to OCR PDFs with the
-// Unlimited-OCR (DeepSeek-OCR) model. PDF -> PNG (pdftoppm) -> per-page chat
-// completion -> page-delimited markdown.
+// Unlimited-OCR model. The core plans PDF/image inputs into bounded requests
+// and assembles the selected output representation.
 
 // The OCR backend (model/pdf/preflight/server) lives in the `unlocr` library
 // crate (src/lib.rs). The bin crate is now CLI glue only: Args/clap parsing,
@@ -17,8 +17,9 @@ use clap::Parser;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+#[cfg(test)]
 use unlocr::inputs::expand_inputs;
-use unlocr::{model, preflight, server, OcrOptions};
+use unlocr::{model, preflight, server};
 
 /// Result type alias with a dynamic error type.
 pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -36,9 +37,7 @@ fn main() -> ExitCode {
 fn run() -> Res<()> {
     let mut args = Args::parse();
 
-    // --gpu is sugar over the remote-endpoint path: a local vLLM serving the full
-    // DeepSeek-OCR model. From here on the normal remote path handles it; no
-    // GPU-specific code below.
+    // --gpu only supplies legacy URL/model defaults, never protocol capabilities.
     args.apply_gpu_defaults();
 
     if let Some(cmd) = args.command {
@@ -60,31 +59,16 @@ fn run() -> Res<()> {
     }
 
     // Reject out-of-range numerics before any download/spawn, via the single
-    // shared lib sink (the same `OcrOptions::validate` the GUI runs in
-    // validation.rs, so the guard logic lives in one place). A throwaway
-    // OcrOptions carries just the guarded fields; `resolved_pages()` resolves
-    // the page range here so a bad --pages also fails fast, off the slow path.
-    OcrOptions {
-        dpi: args.dpi,
-        max_tokens: args.max_tokens,
-        image_max_tokens: args.image_max_tokens,
-        repeat_penalty: args.repeat_penalty,
-        dry_multiplier: args.dry_multiplier,
-        dry_base: args.dry_base,
-        dry_allowed_length: args.dry_allowed_length,
-        dry_penalty_last_n: args.dry_penalty_last_n,
-        temperature: args.temperature,
-        pages: args.resolved_pages()?,
-        ..OcrOptions::default()
-    }
-    .validate()?;
+    // shared lib sink and the same Args -> Options conversion used by run_pdf.
+    let opts = args.ocr_options()?;
+    let sglang = args.resolved_sglang_config()?;
 
     // Expand folders, globs, and --from-list into a concrete, deduped PDF list.
-    let inputs = expand_inputs(&args.inputs, args.from_list.as_deref(), args.recursive)?;
+    let inputs = args.resolved_inputs()?;
 
     // --output names one file; it is ambiguous across a batch. Reject before any
     // download/spawn. Covers both the local and remote paths (both share `inputs`).
-    if args.output.is_some() && inputs.len() > 1 {
+    if args.output.is_some() && inputs.len() > 1 && args.image_document_list.is_none() {
         return Err("--output names a single file; use --out <DIR> for multiple inputs".into());
     }
 
@@ -98,20 +82,8 @@ fn run() -> Res<()> {
     // Remote endpoint mode: rasterize locally, OCR against a remote
     // OpenAI-compatible server. No local llama-server spawn, no model download.
     if let Some(base_url) = args.endpoint.clone() {
-        return run_remote(base_url, &inputs, &args);
+        return run_remote(base_url, &inputs, &args, sglang);
     }
-
-    // Local GGUF path only (remote returned above): default the repeat penalty to
-    // 1.3 so the stock quants do not fall into infinite-loop output on dense
-    // pages. An explicit --repeat-penalty wins; remote/--gpu (full-precision
-    // vLLM) is left untouched since it does not exhibit the quant loop.
-    args.repeat_penalty = args.repeat_penalty.or(Some(1.3));
-    // Same gating for the DRY sampler: every local GGUF (any quant) gets 1.0 by
-    // default because the loop-preventing ngram processor the upstream Python
-    // wrapper relies on does not ship in the GGUF; DRY is llama.cpp's analog.
-    // An explicit --dry-multiplier (including 0 = off) wins. --dry-base has no
-    // injected default (opt-in only, server default 1.75 applies when unset).
-    args.dry_multiplier = args.dry_multiplier.or(Some(1.0));
 
     // --mmproj alone is meaningless: it overrides the projector for a custom model,
     // but without --model the stock model + stock projector are the matched pair.
@@ -143,10 +115,7 @@ fn run() -> Res<()> {
 
     // 2. Ensure model + projector are present (download from HF if missing).
     // Explicit --quant wins; otherwise --quality maps to a quant.
-    let quant = args
-        .quant
-        .clone()
-        .unwrap_or_else(|| args.quality.quant().to_string());
+    let quant = &opts.quant;
     let cache = model::cache_dir(args.model_dir.clone())?;
     // Custom-GGUF mode: route through ensure_with_overrides so override paths are
     // used verbatim (existence-checked in model.rs). The custom model is never
@@ -167,13 +136,13 @@ fn run() -> Res<()> {
         };
         model::ensure_with_overrides(
             &cache,
-            &quant,
+            quant,
             args.model.as_deref(),
             args.mmproj.as_deref(),
             &mut on_progress,
         )?
     } else {
-        model::ensure(&cache, &quant)?
+        model::ensure(&cache, quant)?
     };
 
     std::fs::create_dir_all(&args.out)?;
@@ -193,6 +162,9 @@ fn run() -> Res<()> {
     println!("llama-server ready on 127.0.0.1:{port}");
 
     // 4. OCR each PDF.
+    if args.image_document_list.is_some() {
+        return ocr::run_image_document(&srv, &inputs, &args);
+    }
     for stem in unlocr::duplicate_stems(&inputs) {
         eprintln!(
             "warning: multiple inputs share the stem '{stem}'; their outputs overwrite \
@@ -218,9 +190,18 @@ fn run() -> Res<()> {
 /// OCR every input against a remote OpenAI-compatible endpoint. Pages are still
 /// rasterized locally (pdftoppm), so this only skips the llama-server spawn and
 /// the model download; --quant/--quality/--llama-bin/--port are inert here.
-fn run_remote(base_url: String, inputs: &[PathBuf], args: &Args) -> Res<()> {
+fn run_remote(
+    base_url: String,
+    inputs: &[PathBuf],
+    args: &Args,
+    sglang: Option<server::SglangOcr2Config>,
+) -> Res<()> {
     // Only the rasterizer is needed locally; no llama-server, no GGUF.
-    let pdftoppm = preflight::pdftoppm()?;
+    let pdftoppm = if args.image_document_list.is_some() {
+        PathBuf::new()
+    } else {
+        preflight::pdftoppm()?
+    };
 
     // Key precedence: --endpoint-key, then UNLOCR_API_KEY. Prefer the env var so
     // the secret stays out of the process list / shell history.
@@ -230,15 +211,17 @@ fn run_remote(base_url: String, inputs: &[PathBuf], args: &Args) -> Res<()> {
         .or_else(|| std::env::var("UNLOCR_API_KEY").ok());
 
     eprintln!(
-        "warning: remote endpoint mode. Unlimited-OCR / DeepSeek-OCR is only known to run on \
-         llama.cpp (PR #17400), vLLM, and SGLang. Ollama / LM Studio do not support these \
-         OCR models; gateways (litellm/vLLM) need --endpoint-model set to the served name."
+        "warning: remote endpoint mode requires compatible Unlimited-OCR-2 server/model \
+         support; reachability does not verify inference. Protocol profile: {:?}.",
+        args.endpoint_profile.to_profile()
     );
 
     let endpoint = server::RemoteEndpoint {
         base_url,
         api_key,
         model: args.endpoint_model.clone(),
+        profile: args.endpoint_profile.to_profile(),
+        sglang,
     };
 
     // Soft reachability check: some servers omit /v1/models, so warn but proceed.
@@ -251,6 +234,10 @@ fn run_remote(base_url: String, inputs: &[PathBuf], args: &Args) -> Res<()> {
 
     std::fs::create_dir_all(&args.out)?;
     println!("using remote endpoint {}", endpoint.base_url);
+
+    if args.image_document_list.is_some() {
+        return ocr::run_image_document(&endpoint, inputs, args);
+    }
 
     for stem in unlocr::duplicate_stems(inputs) {
         eprintln!(

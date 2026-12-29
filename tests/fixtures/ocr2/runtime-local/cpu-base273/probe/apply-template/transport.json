@@ -1,0 +1,18 @@
+{
+  "method": "POST",
+  "route": "/apply-template",
+  "request_bytes": 10422,
+  "request_sha256": "ee4c94e7bd1b3b79d6b1df000476d77e3b1b0aa9e7628f889b868b3da11c860c",
+  "authenticated": false,
+  "response_headers": {
+    "Server": "llama.cpp",
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": "182"
+  },
+  "http_status": 200,
+  "capture": "HTTP entity body bytes, transfer framing removed by stdlib; SSE framing retained",
+  "headers_seconds": 0.0006705000014335383,
+  "elapsed_seconds": 0.0007072260013956111,
+  "response_bytes": 182,
+  "response_sha256": "d13801854e6430d9d74382cff3636c0c7f4004d030de11ebd27d8f0055593da9"
+}

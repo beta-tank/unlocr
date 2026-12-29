@@ -34,9 +34,10 @@ jobs:
           - os: macos-15-intel
             asset: macos-x64
             cmake_flags: '-DGGML_METAL=OFF'
-          - os: ubuntu-latest
+          # Keep the Linux userspace ABI baseline explicit; -latest migrates.
+          - os: ubuntu-22.04
             asset: linux-x64
-            cmake_flags: ''
+            cmake_flags: '-DCMAKE_C_COMPILER=gcc-11 -DCMAKE_CXX_COMPILER=g++-11'
           - os: windows-latest
             asset: win-x64
             cmake_flags: ''
@@ -58,9 +59,22 @@ jobs:
           test "$(git -C llama.cpp rev-parse HEAD)" = "$LLAMA_COMMIT"
           git -C llama.cpp apply --check ../llama/unlimited-ocr2.patch
           git -C llama.cpp apply ../llama/unlimited-ocr2.patch
-          echo "Base llama.cpp: b11913 ($LLAMA_COMMIT)" >> "$GITHUB_STEP_SUMMARY"
-          echo "Patch from unlocr commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-          git hash-object llama/unlimited-ocr2.patch >> "$GITHUB_STEP_SUMMARY"
+          git -C llama.cpp apply --reverse --check ../llama/unlimited-ocr2.patch
+          {
+            echo '### Unlimited-OCR-2 patch'
+            echo
+            echo "- Base llama.cpp: b11913 ($LLAMA_COMMIT)"
+            echo '- Patch: `llama/unlimited-ocr2.patch`'
+            echo '- Source: https://huggingface.co/RX5950XT/Unlimited-OCR-2-GGUF'
+            echo "- Patch from unlocr commit: $GITHUB_SHA"
+            echo "- Patch Git blob SHA: $(git hash-object llama/unlimited-ocr2.patch)"
+            echo '- Status: **successfully applied** (`git apply --check`, `git apply` and reverse applicability check passed).'
+            echo
+            echo 'Changed files:'
+            echo '```text'
+            git -C llama.cpp apply --stat ../llama/unlimited-ocr2.patch
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Add swap (Linux)
         if: runner.os == 'Linux'
@@ -71,6 +85,21 @@ jobs:
           sudo mkswap /mnt/swapfile
           sudo swapon /mnt/swapfile
           free -h
+
+      - name: Record Linux build baseline
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          {
+            echo '### Linux userspace build baseline: Ubuntu 22.04 / GCC 11'
+            echo '```text'
+            cat /etc/os-release
+            gcc-11 --version
+            g++-11 --version
+            ldd --version
+            cmake --version
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # tools/ defines the server target, so LLAMA_BUILD_TOOLS must stay ON.
       # Only the llama-server target and its dependencies are compiled below.
@@ -135,6 +164,53 @@ jobs:
         with:
           subject-path: ${{ env.ASSET }}
 
+      - name: Stage packaged engine for launch gates
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: engine-${{ matrix.asset }}
+          if-no-files-found: error
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.CHECKSUM }}
+
+  linux-launch:
+    name: Linux native launch (${{ matrix.os }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: engine-linux-x64
+
+      # Test the exact ZIP to be published, without a loader/library-path override.
+      # These are hosted userspace launch gates, not inference or kernel proof.
+      - name: Verify archive and run native executable
+        shell: bash
+        run: |
+          name="${RELEASE_TAG}-linux-x64"
+          sha256sum -c "${name}.zip.sha256"
+          unzip "${name}.zip" -d smoke
+          {
+            cat /etc/os-release
+            ldd --version
+            timeout 30s smoke/llama-server --version
+            timeout 30s smoke/llama-server --help
+          } >> "$GITHUB_STEP_SUMMARY" 2>&1
+
+  publish:
+    # No release assets are uploaded unless all builds and Linux launch gates pass.
+    needs: [build, linux-launch]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: engine-*
+          merge-multiple: true
+
       - name: Upload to release
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
         with:
@@ -144,10 +220,13 @@ jobs:
             Unlimited-OCR-2 llama-server built from official ggml-org/llama.cpp
             b11913 (7aca0d2ea8d92b56911233b822db01f9fbb1ae50) with
             llama/unlimited-ocr2.patch from unlocr commit ${{ github.sha }}.
-            OpenSSL disabled. Not a product release. Never mutate a published
-            asset: use a new tag for a rebuild.
+            OpenSSL disabled. Linux built on Ubuntu 22.04 with GCC 11; native
+            executable smoke checks on Ubuntu 22.04 and 24.04 establish
+            launchability only, not model/protocol, GPU or kernel compatibility.
+            Not a product release. Never mutate a published asset: use a new
+            tag for a rebuild.
           prerelease: true
           make_latest: false
           files: |
-            ${{ env.ASSET }}
-            ${{ env.CHECKSUM }}
+            *.zip
+            *.zip.sha256

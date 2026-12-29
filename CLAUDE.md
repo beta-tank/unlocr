@@ -1,7 +1,48 @@
 # unlocr
 
-Rust CLI: OCR PDFs to markdown via the Unlimited-OCR (DeepSeek-OCR) model + llama.cpp.
-Thin wrapper. Full usage/benchmarks in README.md.
+Rust CLI/GUI: OCR PDFs/images via Unlimited-OCR-2 + pinned llama.cpp or explicit
+remote protocol profiles. Usage and historical benchmarks in README.md.
+
+## OCR2 behavior and validation boundary
+- `ProcessingMode::{Auto, Document, Windowed, Pages}` is independent of
+  `ResultFormat::{Markdown, Text, Raw}`, file `OutputMode::{Single, Pages, Both}`
+  and vision policy. `Multi page parsing.` is an instruction, not a mode switch.
+- Auto only enables joint inference for verified capabilities. **All current
+  profiles, including local `Server`, are unverified; Auto resolves to Pages.**
+  Explicit Document/Windowed are experimental opt-ins on pinned-llama or configured
+  sglang-ocr2. Generic OpenAI is single-page; do not infer capabilities from a URL,
+  model name, `/health`, `/v1/models` or successful executable startup.
+- Local launch is `-np 1 -c 32768 --no-context-shift --special --jinja`. The patch
+  masks full KV (`without the speedup`): no constant-memory/sparse-speedup claim.
+  Independent non-overlapping client windows do not retain KV/session state and
+  do not validate upstream SGLang's document scheduler.
+- `src/planner.rs::plan_document` estimates input/output/reserve and serialized
+  payload before rasterization; actual payload bytes must also be checked. Legacy
+  `max_tokens`/`--max-tokens` remains **per-page**, `max_output_tokens` is per-request,
+  `pages_per_request` is a cap, not proof of fit. Explicit Document must fit or fail.
+- Raw request/window responses and completeness/provenance are distinct from
+  derived raw page slices. Physical layout/per-page output/PDF retains geometry
+  and blank pages; logical combined Markdown/Text joins explicit continuation
+  chains without inventing cross-window context. `write_document_artifacts`
+  persists raw records, layout, manifest and resources (`--save-document`). Partial
+  artifacts, provisional streaming text or truncation never imply success.
+- CLI profiles: `--endpoint-profile generic-openai|pinned-llama|sglang-ocr2`;
+  `--sglang-config FILE` loads `SglangOcr2Config` JSON (opaque processor text,
+  processor revision, crop_mode, max_page_tokens). The processor must come from
+  `to_str()` in the same customized SGLang wheel; never reimplement its serializer.
+  Pinned llama's template owns PAGE/media markers; SGLang's client prefix owns
+  `"<PAGE><image>" * N`. Both put one instruction after the ordered images, no system prompt.
+- Stage 0 real engine acceptance and stage 7 long-document validation are **not
+  complete**. `docs/OCR2_LOCAL_ACCEPTANCE.md` records real AD-Q4_K/Base CPU
+  stream/nonstream/template/input-overflow evidence, requiring an isolated glibc
+  loader: the current Linux pin needs GLIBC_2.43 and fails native launch on the
+  glibc 2.41 validation host. Preflight rejects it before model download. The
+  workflow baseline/gates are fixed, but replacement assets need a fresh release.
+  The captured EOS/blank-page parser regression is fixed with byte-exact raw kept.
+  SGLang/GPU, cross-page quality and long-document evidence remain missing;
+  synthetic fixtures are not inference evidence. Keep
+  these constraints until real stream/nonstream/template/overflow and memory
+  measurements exist. Do not mark plan stages complete from unit tests alone.
 
 ## Layout
 - Cargo workspace lives in repo root. Source: `src/`.
@@ -23,6 +64,8 @@ Thin wrapper. Full usage/benchmarks in README.md.
     - `mod.rs`: module entry, traits, shared logic.
     - `local.rs`: `Server` manager for spawning llama-server.
     - `remote.rs`: `RemoteEndpoint` wrapper for SGLang/vLLM/OpenAI compatible backends.
+    - `document.rs`: profile/capability, ordered page/request/result and SGLang config contracts.
+    - `transport.rs`: shared document HTTP/SSE transport.
     - `tests.rs`: tests.
   - `pdf.rs`: pdftoppm runner and page rasterizer.
   - `preflight.rs`: preflight checks and doctor diagnostics.
@@ -31,7 +74,9 @@ Thin wrapper. Full usage/benchmarks in README.md.
     - `system.rs`: environment checking (binary locate/permissions) + RAM/CPU/disk/GPU probes.
     - `sysreq.rs`: rates those probes against thresholds into `SystemInfo` for the GUI System Requirements panel.
   - `tools/`: folder containing the on-demand tool downloader.
-    - `mod.rs`: PINS, download, extract_zip.
+    - `mod.rs`: download, extract_zip, versioned cache resolution.
+    - `pins.rs`: all real per-OS pins and managed build identity.
+    - `managed.rs`: manifest/archive/executable integrity checks.
     - `tests.rs`: tests.
   - `lib_tests.rs`: unit tests for library.
   - `main_tests.rs`: unit tests for main CLI.
@@ -59,13 +104,12 @@ Thin wrapper. Full usage/benchmarks in README.md.
 
 ## Runtime deps (external, NOT bundled)
 - `pdftoppm` <- poppler-utils. Declared in deb/rpm.
-- `llama-server` <- llama.cpp. The Unlimited-OCR model needs the R-SWA patch from the
-  UNMERGED draft PR #24975 (branch `sf/unlimited-ocr-rswa`); no upstream/apt/dnf/brew
-  build has it. So unlocr builds its OWN patched llama-server in CI
-  (`.github/workflows/build-llama.yml`) and auto-downloads it (see the managed-llama
-  resolver gotcha below). An external binary is used only as an unverified fallback.
-  (The base DeepSeek-OCR arch also needs >= b8530 / PR #17400, kept as a secondary
-  warning.) deb postinst / rpm %post still warn if missing.
+- `llama-server` <- llama.cpp **b11913**, commit
+  `7aca0d2ea8d92b56911233b822db01f9fbb1ae50` + `llama/unlimited-ocr2.patch`.
+  `.github/workflows/build-llama-ocr2.yml` is the current build path; see
+  `llama/README.md`. Stock/package-manager builds and the historical OCR1 R-SWA
+  PR #24975 workflow (`build-llama.yml`) are not OCR2 substitutes. External binaries
+  remain unverified fallbacks. deb/rpm post-install scripts may retain old hints.
 
 ## Gotchas
 - CI `cargo audit` (`.github/workflows/audit.yml`) has no severity/warning filter, so
@@ -79,40 +123,30 @@ Thin wrapper. Full usage/benchmarks in README.md.
 - `cargo tree` defaults to the root package like bare `cargo build`/`cargo test` (see
   below): `cargo tree -i <crate>` misses gui-only deps (e.g. `quick-xml` via tauri).
   Use `cargo tree --workspace -i <crate>` to find true reverse-dependents.
-- `src/tools/mod.rs`: on-demand tool downloader. `PINS` is per OS+arch (cfg-selected):
-  Windows = pandoc/poppler/llama-server (.zip); macOS = pandoc + llama-server (per-arch;
-  poppler has no standalone mac binary, stays on brew); Linux x86_64 = llama-server only
-  (poppler stays a deb/rpm/apt/dnf dep); other = none. The llama-server pins point at OUR
-  `whit3rabbit/unlocr` `llama-rswa-<date>` release (patched R-SWA build), NOT upstream
-  ggml-org. Pins (url+sha256+exe) are version-locked; bump on upgrade. The GitHub release
-  API `digest` field gives the sha256 (also for `src/model/mod.rs` DIGESTS). `extract_zip` sets the
-  unix exec bit from the zip entry (mac binary won't run otherwise). `preflight::locate`
-  also scans `<cache>/tools/` so a downloaded tool resolves for every caller. Needs `zip`.
-  The llama-server pins currently carry 64-hex-zero placeholders (`TODO(rswa)`): fill them
-  from the first `build-llama.yml` run BEFORE any release (runtime sha256 verify rejects
-  placeholders). The `pins_are_well_formed`/`downloadable_matches_pins` tests run under
-  `#[cfg(test)]` against a pandoc-only test pin, so they do NOT validate the real per-OS
-  pins; `cargo check --workspace` is the only compile gate for those.
-- Managed llama-server resolver (`src/preflight.rs`): the R-SWA patch (PR #24975) is
-  unmerged, so a build NUMBER can't prove compatibility. `resolve_llama_server` (the RUN
-  path, called by `check()`) prefers unlocr's cached managed build under
-  `<cache>/tools/llama-server/`, else AUTO-DOWNLOADS it via `ensure_tool` (like the GGUF
-  model), else falls back to PATH/brew (`Provenance::External`) with a soft warning.
-  `--llama-bin` is always respected but flagged External. Silence the external warning with
-  `UNLOCR_ALLOW_EXTERNAL_LLAMA=1`. `find_llama_server` is the NON-downloading variant for
-  diagnostics (CLI `doctor`, the GUI status/preflight command in `cmd_model/cache.rs`) so a
-  passive status check never triggers the download. `check()` now takes an `on_progress`
-  sink (all callers updated: `main.rs`, `job.rs`, GUI `load_model`). The hard gate is still
-  the real model load in `server::local::await_health`.
-- PIN-bump / re-verify checklist for the patched llama-server (a release gate; the draft PR
-  moves): (1) pick the latest good commit SHA on `sf/unlimited-ocr-rswa`; (2) run
-  `build-llama.yml` (workflow_dispatch) with that SHA + a fresh `llama-rswa-<date>` tag;
-  (3) copy the four printed sha256s + asset URLs into the PINS blocks in `src/tools/mod.rs`;
-  (4) smoke-test each platform (managed build downloads, loads Unlimited-OCR, produces
-  output, does NOT die in `await_health`); (5) `cargo check --workspace`, then release.
-  Irreversible: once users cache a `llama-rswa-*` asset, changing its bytes under the same
-  tag breaks sha256 verify. Always cut a NEW dated tag for a rebuild; never mutate a
-  published asset.
+- `src/tools/pins.rs`: compile-time OS+arch selection; all real declarations compile
+  in tests too. Windows x64 = pandoc/poppler/llama; macOS = pandoc + llama declaration
+  (poppler stays on brew); Linux x64 = llama; other = none. Current engine release is
+  `beta-tank/unlocr` `llama-ocr2-b11913-20261109`, with upstream commit and patch Git
+  blob in `BuildIdentity`. **macOS arm64 is unpublished/zero-digest and unavailable**;
+  `downloadable()` filters it and `ensure_tool` refuses it before network/cache reuse.
+  Do not claim supported inference from an app target or workflow matrix entry.
+  `extract_zip` preserves Unix exec bits. Pins are immutable URL+SHA256+exe identities.
+- Managed resolver (`src/preflight.rs`): `resolve_llama_server` prefers an integrity-
+  checked cache, downloads an available pin, then falls back to external PATH/brew.
+  `--llama-bin` is always External. `UNLOCR_ALLOW_EXTERNAL_LLAMA=1` silences only its
+  warning. Cache path: `<cache>/tools/llama-server/<release>/<patch>-<archive-sha>/`,
+  containing manifest, retained pinned ZIP and `payload/` executable. Verification
+  binds the executable to the ZIP; changing a manifest hash cannot bless another
+  binary. Unversioned OCR1 caches are ignored as managed. Passive `find_llama_server`
+  (`doctor`, GUI status) never downloads. `/health` establishes readiness, not protocol
+  acceptance. `check()` takes a progress sink for active downloads.
+- PIN upgrade gate: run `build-llama-ocr2.yml` with a fresh
+  `llama-ocr2-b11913-<suffix>` tag; check recorded base commit/source patch blob;
+  update real asset URLs/digests AND managed identity in `src/tools/pins.rs`.
+  Keep unpublished platforms unavailable. Exercise upgrade/cache isolation, then
+  real model + multi-page stream/nonstream/template/overflow inference on every
+  claimed configuration, plus workspace gates. `--version` alone is not inference.
+  Never mutate a published asset; always use a new tag. See `docs/RELEASE.md`.
 - OS detection is compile-time `cfg!(target_os)` everywhere (per-platform builds), never
   runtime. Tests asserting OS-gating put the `cfg!` check INSIDE the test body (runs
   per-host on CI), not `#[cfg]` on the fn, so each OS verifies its own branch.
@@ -153,50 +187,37 @@ Thin wrapper. Full usage/benchmarks in README.md.
   `--recursive`. `expand_inputs` (`src/inputs.rs`) dedups/sorts to a concrete PDF list.
 - Binary searches PATH then Homebrew prefixes (/opt/homebrew/bin, /usr/local/bin).
   Install hints in `src/preflight/hints.rs` are cross-platform (supporting macOS, Windows, and Linux via various package managers).
-- Model GGUFs download from HF on first run, cached at per-OS dir + `/unlocr`
-  (`src/model/mod.rs`). Renaming the binary changed this path: old `uocr` caches are orphaned.
+- Model GGUFs download from HF on first run, defaulting to the executable directory
+  (`src/model/mod.rs`) or `--model-dir`. Tools share its `tools/` root; it must be
+  writable. Old per-user caches are not moved automatically; settings/previews
+  remain per-user. Reuse only matching OCR2 artifacts, not OCR1 cache binaries.
 - TWO distinct model repos, do not conflate them:
   - Local llama.cpp (managed-local path): the quantized GGUF build
-    `sahilchachra/Unlimited-OCR-GGUF` (`REPO` in `src/model/mod.rs`). Downloaded + cached;
+    `AtomicChat/Unlimited-OCR-2-GGUF` (`REPO` in `src/model/mod.rs`), pinned revision
+    `b2cda9bb25ad9dd5585194a528d66a8f2d068c54`, with SHA256s and shared F16 mmproj. Downloaded + cached;
     this is what `--quant`/the GUI quality tiers select.
-  - Remote GPU (`--gpu` / GUI "gpu" preset -> vLLM/SGLang): the full-precision
-    original `baidu/Unlimited-OCR` (`UNLIMITED_OCR_REPO` in main.rs), sent as the
-    `--endpoint-model` / request-body served name. NOT downloaded by us; the user
-    runs `vllm serve baidu/Unlimited-OCR` themselves.
-  Both names are wired in the GUI too (model.js gpu preset = baidu; quality tiers =
-  GGUF quants). Architecture-family comments may still say "DeepSeek-OCR" (the base
-  arch) and are intentionally not renamed.
-  - vLLM serving of baidu/Unlimited-OCR ships ONLY as a Docker image
-    (`vllm/vllm-openai:unlimited-ocr`), NOT a pip wheel; needs `--trust-remote-code`
-    + logits processor `vllm.model_executor.models.unlimited_ocr:NGramPerReqLogits-
-    Processor` (module `unlimited_ocr`, NOT `deepseek_ocr`) + an `<image>`-prefixed
-    prompt (ngram_size/window_size via extra_body) or output is empty. Colab has no
-    Docker daemon, so `colab/` uses the llama.cpp managed-local path on GPU, NOT
-    `--gpu`/vLLM.
-- `server::local::server_args` passes NO `-ngl`, so the managed-local llama-server runs
-  CPU-only. For GPU (e.g. Colab) set env `LLAMA_ARG_N_GPU_LAYERS=99` before unlocr
-  spawns it (llama-server reads `LLAMA_ARG_*` env vars); no CLI flag, no Rust change.
-- llama.cpp GGUF build for Unlimited-OCR (`colab/` notebook) = clone llama.cpp +
-  `pull/24975` branch + `cmake -DGGML_CUDA=ON --target llama-server`; stock llama.cpp
-  won't load the DeepSeek-OCR arch (cf. the b8530/PR #17400 runtime note above).
-- Two independent "resolutions": `--dpi` is the PNG pixel size pdftoppm renders;
-  `--image-max-tokens` is llama-server's vision-token budget (DeepSeek-OCR base/large
-  detail). They stack. image-max-tokens + `--chat-template` are llama-server *startup*
-  flags (set in `Server::start`, baked at load in the GUI); `--repeat-penalty` is a
-  per-request body field (in `ocr_via`/`ocr_via_stream`). `--task` is a CLI-side prompt
-  preset; `--prompt` overrides it. Upstream Python knobs (`base_size`/`crop_mode`/
-  gundam tiling, `no_repeat_ngram_size`) are NOT reachable via the OpenAI endpoint.
-  BUT local llama-server accepts llama.cpp-native sampling fields in the chat-
-  completions body: `--dry-multiplier` (default 1.0 on local, + hardcoded
-  `dry_allowed_length: 4`) is the DRY-sampler analog of upstream's no-repeat-ngram
-  logits processor and is the loop-killer; `--repeat-penalty` defaults to 1.3 on
-  local GGUF (bumped from 1.15; still "not always enough" per upstream repetition-
-  loop reports, see the README "Repetition loops" limitation bullet). The model
-  also natively emits `label [x, y, x, y]` layout annotations
-  (coords 0-999) with EVERY prompt; upstream cleans them in Python, we port that as
-  `strip_layout_annotations`/`AnnotationStripper` (src/output.rs), applied in
-  `ocr_pages` to final text AND the PartialText stream unless the prompt contains
-  `<|grounding|>` (the opt-out marker carried by the grounding task preset).
+  - Remote full-precision model: `baidu/Unlimited-OCR-2` (`UNLIMITED_OCR_REPO` in
+    `src/cli_args.rs`), NOT downloaded by unlocr. The served name can differ (official
+    SGLang: `Unlimited-OCR-2`). `--gpu` only fills generic URL/model defaults; it does
+    not establish stock vLLM compatibility or provision the specialized SGLang wheel.
+    GUI remote fields are editable connection details, not backend installation.
+  Architecture-family comments may still say DeepSeek-OCR; that does not identify OCR1 weights.
+- `server::local::server_args` passes no `-ngl`. GPU offload requires a compatible
+  GPU-enabled build/hardware; e.g. `LLAMA_ARG_N_GPU_LAYERS=99` for a CUDA build.
+  Published x64 managed engines are CPU builds. Inspect actual server placement logs.
+- `colab/` is an unverified pinned b11913+in-repo OCR2 patch CUDA build path using
+  AtomicChat GGUFs. It does not use the old FastAPI/OCR1 adapter or prove T4 success.
+- `--dpi` controls raster pixels, not vision policy. Pinned local
+  `--image-max-tokens 273` selects Base; omit for dynamic tiling/Gundam. This and
+  `--chat-template` are startup settings; GUI changes require reload. SGLang OCR2
+  explicitly uses request `images_config.crop_mode` from its version-matched config;
+  do not forward arbitrary Python knobs to generic OpenAI endpoints.
+- Local DRY 1.0 / repeat penalty 1.3 are inherited defaults requiring OCR2 quality
+  comparison. DRY is not the official n-gram/page guard and may penalize legitimate
+  repeated tables/headers. `dry_allowed_length` defaults to 4; whole-context `-1`
+  maps to fixed 32768. Keep sampler fields profile-specific and shared across
+  stream/nonstream. Result conversion is an application setting, not a promise
+  made by a prompt; parse structural page boundaries before cleaning layout markup.
 - Numeric knobs need explicit range guards: clap does not bounds-check the CLI, and
   a direct `invoke()` bypasses the GUI's HTML `min=` form clamp. The single shared
   sink is `OcrOptions::validate()` in `src/options.rs` (rejects dpi==0 /
@@ -206,6 +227,9 @@ Thin wrapper. Full usage/benchmarks in README.md.
   not in two duplicated front-end checks. (`image_max_tokens` is a load-time flag, so
   GUI `load_model` also guards it before `Server::start`.) `model::require_file` is the
   analogous single sink for `--model`/`--mmproj`.
+  Document budgets also reject zero page/request/context/payload limits, output
+  ceilings below the per-page estimate, incompatible Pages caps and checked-arithmetic
+  overflow. Do not duplicate these guards in separate front ends.
 - A per-request body knob must be added to BOTH `ocr_via` and `ocr_via_stream`
   (stream + non-stream paths). Route it through a shared helper (`apply_sampling`).
 - rust-analyzer inline diagnostics can lag the source (saw repeated false
@@ -237,9 +261,11 @@ Thin wrapper. Full usage/benchmarks in README.md.
   The static probes (RAM/CPU/model/GPU) are memoized per-process via a `OnceLock`
   (`detect_gpu` shells `system_profiler` ~1-2s on macOS / `lspci`+`nvidia-smi` on
   Linux); only disk free is re-probed per call (it changes as models download).
-- Documentation Mirroring: Any changes or updates made to `README.md` (English) must be accurately translated and mirrored in `README_zh.md` (Chinese) to keep both versions in sync.
 
-## Tauri GUI run log (2026-06-28)
+## Historical Tauri GUI run log (2026-06-28)
+
+This is an OCR1-era snapshot, not current OCR2 API/cache/quality metadata or
+evidence that OCR2 inference or present-day acceptance checks have passed.
 
 Goal: Finish the Tauri 2 desktop front end -- harden single-PDF run flow, complete
 Workspace UX, fill stubbed views, fix packaging/CI. (46 iterations, board: `.eatahorse`)

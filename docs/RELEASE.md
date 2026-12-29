@@ -36,20 +36,114 @@ node --check gui/src/main.js                             # cheap static-frontend
 
 `cargo fmt --all -- --check` instead of `--all` if you want a no-write verification in CI.
 
-**Patched llama-server PINS gate.** The `llama-server` pins in `src/tools/mod.rs` point at
-our own `llama-rswa-<date>` release (built from the unmerged llama.cpp PR #24975). Never
-release with placeholder pins:
+## OCR2 engine identity and inference gates
 
-```bash
-grep -n "0000000000000000000000000000000000000000000000000000000000000000\|llama-rswa-00000000" src/tools/mod.rs && echo "STOP: placeholder llama-server PINS -- run build-llama.yml and fill them"
-```
+The current runtime is **llama.cpp b11913**, commit
+`7aca0d2ea8d92b56911233b822db01f9fbb1ae50`, with
+`llama/unlimited-ocr2.patch`. The OCR1 PR #24975/R-SWA workflow
+`build-llama.yml` is historical and must not produce current OCR2 pins.
 
-If that matches, run **Actions → build-llama** (workflow_dispatch) with the latest good
-commit SHA on `sf/unlimited-ocr-rswa` + a fresh `llama-rswa-<date>` tag, copy the four
-printed sha256s + URLs into the four pins, smoke-test each platform (the managed build
-downloads, loads Unlimited-OCR, and does NOT die in `await_health`), then re-run the gates.
-Re-check the pinned commit on every dep bump; this moves because the PR is a draft (see the
-PIN-bump checklist in `CLAUDE.md`).
+1. Inspect `llama/README.md`, `llama/unlimited-ocr2.patch` and
+   `.github/workflows/build-llama-ocr2.yml` together. Run **Actions → build-llama-ocr2**
+   with a **fresh** `llama-ocr2-b11913-<suffix>` release tag. The workflow checks the
+   fixed upstream commit, applies/reverse-checks the patch, and records the unlocr
+   source revision and patch Git blob. Changing the base requires an intentional
+   patch/workflow migration and renewed protocol validation.
+2. Record each published asset URL and actual SHA256 in `src/tools/pins.rs`.
+   Update the managed build identity (release tag, upstream commit and patch
+   revision) with the pins. Current pins select `llama-ocr2-b11913-20261109` from
+   `beta-tank/unlocr`; do not assume the application release repository hosts them.
+   Verify release provenance/checksum against the downloaded immutable ZIP.
+3. Inspect **all four** `LLAMA_PINS`, which compile under tests on every host.
+   **macOS arm64 currently has an unpublished asset/zero digest** and is excluded
+   from `downloadable()`. Keep it unavailable until a real asset/digest exists;
+   never substitute a guessed hash. App installers can be published independently,
+   but cannot imply supported managed inference on that platform. A release
+   claiming it must first publish, pin and validate that build.
+4. Verify upgrade/cache behavior: only release/patch/digest-versioned entries with
+   matching manifest, pinned ZIP and executable are managed. An old OCR1 executable
+   under the unversioned `tools/llama-server/` must not be reused as trusted OCR2.
+   `doctor`/GUI status remain passive, including when the engine is missing.
+5. Run `cargo check --workspace` and the gates above. For **every claimed inference
+   configuration**, download through the managed resolver, load the pinned
+   AtomicChat model/projector and run real OCR. `--version`, `/health`, successful
+   pin validation and stub HTTP tests are not model/protocol acceptance.
+
+Never change bytes under a published engine tag. Cut a new tag for every rebuild;
+changing the digest/identity intentionally selects a new cache directory.
+
+### Linux native launch regression and replacement gate
+
+The **currently pinned** `llama-ocr2-b11913-20261109` Linux x64 asset requires
+`GLIBC_2.43` from `libm.so.6`. Its native `--version` exits 1 on the measured
+glibc 2.41 host. See [OCR2_LOCAL_ACCEPTANCE.md](OCR2_LOCAL_ACCEPTANCE.md) for the
+exact archive/executable hashes and loader stderr. An integrity-valid managed cache
+does not establish native launch compatibility. The report's isolated-loader run
+is qualified inference evidence, not supported ordinary managed Linux launch.
+**The published asset remains incompatible on that host; this code/workflow change
+does not replace it or establish a supported Linux inference configuration.**
+
+Run preflight now requires native `llama-server --version` to exit successfully
+before model/projector download, for cached/downloaded managed builds and external
+overrides/fallbacks. A loader failure reports the executable, native error and
+host-compatible b11913 + in-repo patch guidance. A launchable PATH/Homebrew fallback
+remains **External, unverified**; a build number or successful startup never promotes
+protocol capabilities. `doctor` reports launch failures without downloading;
+GUI/status discovery remains passive and cache integrity alone is not readiness.
+
+For the **next, separately dispatched fresh engine tag**:
+
+1. Build Linux on explicit `ubuntu-22.04` with GCC 11, rather than `ubuntu-latest`.
+   GitHub's [runner-image documentation](https://github.com/actions/runner-images#available-images)
+   lists 22.04, 24.04 and 26.04 labels; `-latest` migrates between OS versions.
+   The workflow records the OS, compiler, libc and CMake versions. A fixed OS/compiler
+   baseline avoids accidental newer-libc linkage; it is not a bit-reproducible image
+   pin. Reassess runner availability before dispatch as 22.04 is being deprecated;
+   preserve the chosen ABI baseline via an explicit build environment if retired.
+2. Require the exact packaged Linux ZIP to pass SHA256 verification and bounded native
+   `--version`/`--help` checks on hosted Ubuntu 22.04 and 24.04, without custom
+   loaders or library-path overrides. All release uploads wait for these jobs.
+   These gates establish executable/userspace launch only, **not kernel portability,
+   model loading, inference quality, GPU support or OCR2 protocol acceptance**.
+3. Publish only under a new immutable tag. Only after actual new assets and digests
+   exist may a separate pin/managed-identity update select them. Keep the current
+   b11913 base, patch identity, URLs and digests until that release is validated;
+   never repair this by changing bytes under the existing tag or shipping a loader hack.
+4. Repeat native managed-resolver launch and real stream/nonstream/template/overflow
+   acceptance on every claimed configuration. Keep Auto unverified/Pages until the
+   protocol gates pass; hosted executable smoke checks cannot close stage 0.
+
+### Evidence required before expanding OCR2 claims
+
+**Stage 0 engine acceptance remains incomplete.**
+[OCR2_PROTOCOL_VALIDATION.md](OCR2_PROTOCOL_VALIDATION.md) records the earlier
+environment gaps; [OCR2_LOCAL_ACCEPTANCE.md](OCR2_LOCAL_ACCEPTANCE.md) adds real
+three-image CPU stream/nonstream evidence under an isolated loader, with native
+glibc launch failure and blank-page EOS pollution still blocking acceptance.
+Synthetic fixtures are labeled as such; no GPU configuration was validated.
+**Stage 7 long-document acceptance is also not complete.**
+
+- Keep every current profile's inference verification false; Auto consequently
+  selects Pages. Explicit Document/Windowed remain experimental opt-ins on
+  pinned-llama or configured sglang-ocr2. Neither a profile selection nor model ID
+  attests to a compatible runtime.
+- Capture a real ordered 2–3-page joint request (stream and nonstream), blank page,
+  physical page counts, cross-page paragraph/table links and exact unstripped
+  responses. Check applied template/media adjacency and structural-token handling.
+- Verify the fixed `-np 1 -c 32768 --no-context-shift` local configuration and actual
+  multimodal budgets/overflow behavior. The port uses full KV, not constant memory
+  or accelerated sparse execution. Client windows are independent and do not
+  demonstrate SGLang session/KV-tail reuse.
+- Pin the customized SGLang wheel, model, served name/template and opaque
+  processor artifact. `--sglang-config` must identify the matching processor
+  revision; do not claim stock `vllm serve` or `--gpu` configures this backend.
+- Exercise physical versus logical export and saved raw/layout/manifest/resources.
+  Truncation, missing/extra pages, cancellation, transport and write failures must
+  not appear as successful completion merely because partial artifacts exist.
+- Before long-document performance claims, collect server-side peak RSS/VRAM,
+  latency and quality data across increasing lengths and validate scheduler state
+  and window-boundary effects. A larger context or successful short request is
+  insufficient. See the protocol report and multipage plan for full acceptance.
 
 ## Tag + publish
 

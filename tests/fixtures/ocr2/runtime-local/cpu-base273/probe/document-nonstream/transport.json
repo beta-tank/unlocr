@@ -1,0 +1,18 @@
+{
+  "method": "POST",
+  "route": "/v1/chat/completions",
+  "request_bytes": 10422,
+  "request_sha256": "ee4c94e7bd1b3b79d6b1df000476d77e3b1b0aa9e7628f889b868b3da11c860c",
+  "authenticated": false,
+  "response_headers": {
+    "Server": "llama.cpp",
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": "1526"
+  },
+  "http_status": 200,
+  "capture": "HTTP entity body bytes, transfer framing removed by stdlib; SSE framing retained",
+  "headers_seconds": 27.986709574000997,
+  "elapsed_seconds": 27.986828996999975,
+  "response_bytes": 1526,
+  "response_sha256": "eda597c86c82914aaa1cd3569b8f979b564313f8d525f67734c8696da3744ac7"
+}

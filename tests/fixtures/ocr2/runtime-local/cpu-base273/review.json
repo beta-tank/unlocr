@@ -1,0 +1,320 @@
+{
+  "evidence_kind": "review-of-real-inference-plus-primary-Rust-parser-replay",
+  "exact_transport_hashes_valid": true,
+  "exchanges": [
+    {
+      "case": "apply-template",
+      "http_status": 200,
+      "request_bytes": 10422,
+      "response_bytes": 182
+    },
+    {
+      "case": "context-overflow-nonstream",
+      "http_status": 400,
+      "request_bytes": 370422,
+      "response_bytes": 199
+    },
+    {
+      "case": "context-overflow-stream",
+      "http_status": 400,
+      "request_bytes": 370474,
+      "response_bytes": 199
+    },
+    {
+      "case": "document-nonstream",
+      "http_status": 200,
+      "request_bytes": 10422,
+      "response_bytes": 1526
+    },
+    {
+      "case": "document-stream",
+      "http_status": 200,
+      "request_bytes": 10474,
+      "response_bytes": 73667
+    },
+    {
+      "case": "health",
+      "http_status": 200,
+      "request_bytes": 0,
+      "response_bytes": 15
+    },
+    {
+      "case": "metrics-after",
+      "http_status": 200,
+      "request_bytes": 0,
+      "response_bytes": 2586
+    },
+    {
+      "case": "metrics-before",
+      "http_status": 200,
+      "request_bytes": 0,
+      "response_bytes": 2553
+    },
+    {
+      "case": "models",
+      "http_status": 200,
+      "request_bytes": 0,
+      "response_bytes": 699
+    },
+    {
+      "case": "props",
+      "http_status": 200,
+      "request_bytes": 0,
+      "response_bytes": 2901
+    },
+    {
+      "case": "tokenize-marker-0",
+      "http_status": 200,
+      "request_bytes": 98,
+      "response_bytes": 43
+    },
+    {
+      "case": "tokenize-marker-1",
+      "http_status": 200,
+      "request_bytes": 99,
+      "response_bytes": 44
+    },
+    {
+      "case": "tokenize-marker-2",
+      "http_status": 200,
+      "request_bytes": 98,
+      "response_bytes": 43
+    },
+    {
+      "case": "tokenize-marker-3",
+      "http_status": 200,
+      "request_bytes": 99,
+      "response_bytes": 110
+    },
+    {
+      "case": "tokenize-marker-4",
+      "http_status": 200,
+      "request_bytes": 100,
+      "response_bytes": 108
+    },
+    {
+      "case": "tokenize-marker-5",
+      "http_status": 200,
+      "request_bytes": 100,
+      "response_bytes": 108
+    },
+    {
+      "case": "tokenize-marker-6",
+      "http_status": 200,
+      "request_bytes": 100,
+      "response_bytes": 108
+    },
+    {
+      "case": "tokenize-marker-7",
+      "http_status": 200,
+      "request_bytes": 100,
+      "response_bytes": 108
+    },
+    {
+      "case": "tokenize-marker-8",
+      "http_status": 200,
+      "request_bytes": 100,
+      "response_bytes": 108
+    },
+    {
+      "case": "tokenize-prompt",
+      "http_status": 200,
+      "request_bytes": 260,
+      "response_bytes": 2314
+    }
+  ],
+  "stream_nonstream_assembled_equal": true,
+  "output_sha256": "9cbe2fe65011818591817e4ea22d1be537561881cd7623530f7782f0f7a191c9",
+  "source_text_and_tables_observed_in_order": true,
+  "page_markers": 3,
+  "marker_tokenization": {
+    "<PAGE>": [
+      {
+        "id": 128827,
+        "piece": "<PAGE>"
+      }
+    ],
+    "<BLOCK>": [
+      {
+        "id": 128828,
+        "piece": "<BLOCK>"
+      }
+    ],
+    "<FORK>": [
+      {
+        "id": 128829,
+        "piece": "<FORK>"
+      }
+    ],
+    "<MERGE>": [
+      {
+        "id": 30,
+        "piece": "<"
+      },
+      {
+        "id": 120235,
+        "piece": "MER"
+      },
+      {
+        "id": 15042,
+        "piece": "GE"
+      },
+      {
+        "id": 32,
+        "piece": ">"
+      }
+    ],
+    "<LEVEL0>": [
+      {
+        "id": 30,
+        "piece": "<"
+      },
+      {
+        "id": 114086,
+        "piece": "LEVEL"
+      },
+      {
+        "id": 18,
+        "piece": "0"
+      },
+      {
+        "id": 32,
+        "piece": ">"
+      }
+    ],
+    "<LEVEL1>": [
+      {
+        "id": 30,
+        "piece": "<"
+      },
+      {
+        "id": 114086,
+        "piece": "LEVEL"
+      },
+      {
+        "id": 19,
+        "piece": "1"
+      },
+      {
+        "id": 32,
+        "piece": ">"
+      }
+    ],
+    "<LEVEL2>": [
+      {
+        "id": 30,
+        "piece": "<"
+      },
+      {
+        "id": 114086,
+        "piece": "LEVEL"
+      },
+      {
+        "id": 20,
+        "piece": "2"
+      },
+      {
+        "id": 32,
+        "piece": ">"
+      }
+    ],
+    "<LEVEL3>": [
+      {
+        "id": 30,
+        "piece": "<"
+      },
+      {
+        "id": 114086,
+        "piece": "LEVEL"
+      },
+      {
+        "id": 21,
+        "piece": "3"
+      },
+      {
+        "id": 32,
+        "piece": ">"
+      }
+    ],
+    "<LEVEL4>": [
+      {
+        "id": 30,
+        "piece": "<"
+      },
+      {
+        "id": 114086,
+        "piece": "LEVEL"
+      },
+      {
+        "id": 22,
+        "piece": "4"
+      },
+      {
+        "id": 32,
+        "piece": ">"
+      }
+    ]
+  },
+  "primary_parser_pages": [
+    {
+      "number": 1,
+      "block_kinds": [
+        "text",
+        "text",
+        "text",
+        "text",
+        "table"
+      ],
+      "continuation_edges": [
+        {
+          "block": 4,
+          "predecessor": 3
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "block_kinds": [
+        "text",
+        "text",
+        "text",
+        "text",
+        "table"
+      ],
+      "continuation_edges": []
+    },
+    {
+      "number": 3,
+      "block_kinds": [
+        "__raw__"
+      ],
+      "continuation_edges": []
+    }
+  ],
+  "primary_parser_diagnostics": [
+    {
+      "page": 3,
+      "block": 11,
+      "code": "unstructured_text",
+      "message": "Text outside a recognized block retained without geometry."
+    }
+  ],
+  "blank_page_primary_parser_empty": false,
+  "cross_page_continuation_edges_observed": false,
+  "context_overflow": "both HTTP 400; 40828 input tokens > 32768; no completion",
+  "native_engine_launch": "failed: GLIBC_2.43 missing on host glibc 2.41",
+  "actual_runtime": "unmodified pinned engine via isolated Ubuntu glibc 2.43 loader",
+  "peak_rss_kib": 10096164,
+  "peak_hwm_kib": 10127896,
+  "peak_hwm_gib": 9.658714294433594,
+  "sampled_swap_kib": 0,
+  "server_reaped": true,
+  "full_stage0_acceptance": false,
+  "blockers": [
+    "native ABI incompatibility",
+    "EOS is retained as content on the blank page",
+    "no cross-page paragraph/table links on this fixture",
+    "LEVEL markers not generated by this fixture",
+    "official SGLang/Transformers comparison unavailable"
+  ]
+}

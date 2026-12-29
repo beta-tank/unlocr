@@ -4,9 +4,226 @@ use serde_json::json;
 use std::ffi::OsString;
 use std::path::Path;
 
+/// Direct adapter calls must not leak local knobs to a generic API, even when
+/// every manual override was supplied. Exercise real HTTP and both response paths.
+#[test]
+fn remote_http_strips_all_llama_sampling_in_both_paths() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    for streaming in [false, true] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ep = RemoteEndpoint {
+            base_url: format!("http://{}/", listener.local_addr().unwrap()),
+            api_key: Some("test-key".into()),
+            model: Some("served-name".into()),
+            ..Default::default()
+        };
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut length = 0;
+            let mut headers = String::new();
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse::<usize>().unwrap();
+                }
+                headers.push_str(&line.to_ascii_lowercase());
+            }
+            assert!(headers.starts_with("post /v1/chat/completions "));
+            assert!(headers.contains("authorization: bearer test-key"));
+            let mut bytes = vec![0; length];
+            reader.read_exact(&mut bytes).unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let mut keys: Vec<_> = body
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            let expected = if streaming {
+                vec!["max_tokens", "messages", "model", "stream", "temperature"]
+            } else {
+                vec!["max_tokens", "messages", "model", "temperature"]
+            };
+            assert_eq!(keys, expected);
+            assert_eq!(body["model"], "served-name");
+            assert_eq!(body["max_tokens"], 64);
+            assert_eq!(body["temperature"], 0.25);
+            let response = if streaming {
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"
+            } else {
+                "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}"
+            };
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response.len(),
+                response
+            )
+            .unwrap();
+        });
+        let result = if streaming {
+            ep.ocr_image_stream(
+                "Multi page parsing.",
+                "data:image/png;base64,AA==",
+                64,
+                Some(0.25),
+                Some(1.3),
+                Some(1.0),
+                Some(1.75),
+                Some(2),
+                Some(-1),
+                &mut |_| true,
+                &|| false,
+            )
+        } else {
+            ep.ocr_image(
+                "Multi page parsing.",
+                "data:image/png;base64,AA==",
+                64,
+                Some(0.25),
+                Some(1.3),
+                Some(1.0),
+                Some(1.75),
+                Some(2),
+                Some(-1),
+            )
+        };
+        assert_eq!(result.unwrap().text, "ok");
+        server.join().unwrap();
+    }
+}
+
+/// Simulate llama-server's disconnect cancellation: a pending request must close
+/// its socket (also during TTFT), then the same server must serve a fresh run.
+fn cancel_stream_and_reuse_server(send_token: bool) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancel_on_server = Arc::clone(&cancelled);
+
+    let server = std::thread::spawn(move || {
+        for attempt in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            socket
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut content_length = 0;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(length) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_length = length.trim().parse::<usize>().unwrap();
+                }
+            }
+            let mut body = vec![0; content_length];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()["stream"],
+                true
+            );
+
+            if attempt == 0 {
+                if send_token {
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n").unwrap();
+                } else {
+                    // Cancel before the server has sent any HTTP headers.
+                    cancel_on_server.store(true, Ordering::SeqCst);
+                }
+                let mut byte = [0];
+                match reader.read(&mut byte) {
+                    Ok(0) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    other => panic!("cancel must disconnect the active request: {other:?}"),
+                }
+            } else {
+                let body = "data: {\"choices\":[{\"delta\":{\"content\":\"fresh run\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
+        }
+    });
+
+    let mut partial = String::new();
+    let started = std::time::Instant::now();
+    let stopped = ocr_via_stream(
+        &base_url,
+        None,
+        None,
+        "OCR",
+        "data:image/png;base64,AA==",
+        100,
+        0.0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &mut |token| {
+            partial.push_str(token);
+            cancelled.store(true, Ordering::SeqCst);
+            true
+        },
+        &|| cancelled.load(Ordering::SeqCst),
+    );
+    assert_eq!(stopped.unwrap_err().to_string(), "stopped");
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(partial, if send_token { "partial" } else { "" });
+
+    cancelled.store(false, Ordering::SeqCst);
+    let next = ocr_via_stream(
+        &base_url,
+        None,
+        None,
+        "OCR",
+        "data:image/png;base64,AA==",
+        100,
+        0.0,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &mut |_| true,
+        &|| cancelled.load(Ordering::SeqCst),
+    )
+    .unwrap();
+    assert_eq!(next.text, "fresh run");
+    assert!(!next.truncated);
+    server.join().unwrap();
+}
+
+#[test]
+fn cancel_during_ttft_disconnects_and_allows_another_run() {
+    cancel_stream_and_reuse_server(false);
+}
+
+#[test]
+fn cancel_during_stream_disconnects_and_allows_another_run() {
+    cancel_stream_and_reuse_server(true);
+}
+
 /// The optional DeepSeek-OCR flags must reach the spawn args only when set,
-/// and the no-flags baseline must stay byte-for-byte what it was. Mirrors the
-/// EH-0002 "prove the flag reaches the subprocess" pattern, no network/spawn.
+/// and the baseline must keep the single-sequence, bounded-context startup
+/// required by Unlimited-OCR-2, without spawning a real model.
 #[test]
 fn server_args_adds_optional_flags_only_when_set() {
     let model = Path::new("/m/model.gguf");
@@ -26,6 +243,13 @@ fn server_args_adds_optional_flags_only_when_set() {
             "/m/model.gguf",
             "--mmproj",
             "/m/mmproj.gguf",
+            "-np",
+            "1",
+            "-c",
+            "32768",
+            "--no-context-shift",
+            "--special",
+            "--jinja",
             "--host",
             "127.0.0.1",
             "--port",
@@ -122,6 +346,7 @@ fn remote_endpoint_sends_bearer_and_parses() {
         base_url: format!("http://127.0.0.1:{port}/"), // trailing slash must be trimmed
         api_key: Some("secret".to_string()),
         model: None,
+        ..Default::default()
     };
     let out = ep
         .ocr_image(
@@ -193,6 +418,7 @@ fn remote_endpoint_injects_model_only_when_set() {
             base_url: format!("http://127.0.0.1:{port}"),
             api_key: None,
             model,
+            ..Default::default()
         };
         ep.ocr_image(
             "p",
@@ -239,9 +465,9 @@ fn sse_streaming_fires_on_token() {
 
     // Build the SSE body: two chunks then [DONE].
     let sse_body = concat!(
-        "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\r\n",
-        "data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\r\n",
-        "data: [DONE]\r\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\r\n\r\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\r\n\r\n",
+        "data: [DONE]\r\n\r\n",
     );
     let http_response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
@@ -412,8 +638,8 @@ fn sse_streaming_surfaces_provider_error() {
 
     // A single error chunk (vLLM/OpenAI-style), then [DONE]. No content chunks.
     let sse_body = concat!(
-        "data: {\"error\":{\"message\":\"Context length exceeded\"}}\r\n",
-        "data: [DONE]\r\n",
+        "data: {\"error\":{\"message\":\"Context length exceeded\"}}\r\n\r\n",
+        "data: [DONE]\r\n\r\n",
     );
     let http_response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
@@ -522,11 +748,11 @@ fn apply_sampling_sets_fields_only_when_set() {
     assert_eq!(body["dry_base"], json!(2.0f32));
 
     // Anti-loop preset: with DRY on, an explicit allowed-length of 2 and a
-    // penalty-last-n of -1 must both reach the wire (the dense-page toggle).
+    // penalty-last-n alias of -1 scans the fixed local context on the wire.
     let mut body = baseline.clone();
     apply_sampling(&mut body, None, Some(0.8), None, Some(2), Some(-1));
     assert_eq!(body["dry_allowed_length"], json!(2));
-    assert_eq!(body["dry_penalty_last_n"], json!(-1));
+    assert_eq!(body["dry_penalty_last_n"], json!(LOCAL_CONTEXT_SIZE));
 
     // The two anti-loop knobs are inert without DRY: dry_multiplier None must
     // drop dry_allowed_length AND dry_penalty_last_n even when supplied.
@@ -556,10 +782,142 @@ fn apply_sampling_sets_fields_only_when_set() {
     );
 }
 
-/// The DRY fields must reach the wire only when `dry_multiplier` is set (a
-/// remote endpoint that rejects llama.cpp-only fields must never see them).
-/// Stub HTTP server captures the request body, mirroring
-/// `remote_endpoint_injects_model_only_when_set`.
+#[test]
+fn apply_sampling_preserves_manual_dry_windows_and_omission() {
+    for window in [None, Some(0), Some(512)] {
+        let mut body = json!({});
+        apply_sampling(&mut body, None, Some(1.0), None, None, window);
+        assert_eq!(
+            body.get("dry_penalty_last_n"),
+            window.map(|n| json!(n)).as_ref(),
+            "manual windows and omission must remain unchanged"
+        );
+    }
+}
+
+/// Model the managed server's strict HTTP range check: the legacy -1 client
+/// alias must succeed through both real request builders, including SSE.
+#[test]
+fn dry_whole_context_alias_is_accepted_by_strict_http_server() {
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    assert_eq!(LOCAL_CONTEXT_SIZE, 32768);
+    for streaming in [false, true] {
+        // Also exercise the stub's rejection path so it cannot silently accept
+        // the negative wire value that caused the runtime failure.
+        for window in [-2, -1] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub");
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let stub = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().expect("accept request");
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut content_length = 0;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    let line = line.trim_end_matches(['\r', '\n']);
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_length = n.trim().parse::<usize>().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; content_length];
+                reader.read_exact(&mut bytes).unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let valid_window = body["dry_penalty_last_n"]
+                    .as_i64()
+                    .is_some_and(|n| (0..=i64::from(i32::MAX)).contains(&n));
+                let (status, content_type, response) = if !valid_window {
+                    (
+                        "400 Bad Request",
+                        "application/json",
+                        r#"{"error":{"message":"dry_penalty_last_n must be in range 0..2147483647"}}"#,
+                    )
+                } else if streaming {
+                    (
+                        "200 OK",
+                        "text/event-stream",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                    )
+                } else {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#,
+                    )
+                };
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                    response.len()
+                )
+                .unwrap();
+                body
+            });
+
+            let mut tokens = String::new();
+            let result = if streaming {
+                ocr_via_stream(
+                    &base_url,
+                    None,
+                    None,
+                    "p",
+                    "data:image/png;base64,AAAA",
+                    64,
+                    0.0,
+                    Some(1.3),
+                    Some(1.0),
+                    None,
+                    Some(2),
+                    Some(window),
+                    &mut |token| {
+                        tokens.push_str(token);
+                        true
+                    },
+                    &|| false,
+                )
+            } else {
+                ocr_via(
+                    &base_url,
+                    None,
+                    None,
+                    "p",
+                    "data:image/png;base64,AAAA",
+                    64,
+                    0.0,
+                    Some(1.3),
+                    Some(1.0),
+                    None,
+                    Some(2),
+                    Some(window),
+                )
+            };
+            let body = stub.join().expect("strict HTTP stub");
+            if window == -2 {
+                let error = result.expect_err("stub must reject negative wire windows");
+                assert!(error.to_string().contains("400"), "{error}");
+                assert_eq!(body["dry_penalty_last_n"], json!(-2));
+                continue;
+            }
+            let completion = result.expect("whole-context client alias must be accepted");
+            assert_eq!(completion.text, "ok");
+            assert!(!completion.truncated);
+            if streaming {
+                assert_eq!(tokens, "ok");
+                assert_eq!(body["stream"], json!(true));
+            }
+            assert_eq!(body["dry_penalty_last_n"], json!(32768));
+            assert_eq!(body["dry_allowed_length"], json!(2));
+            assert_eq!(body["dry_multiplier"], json!(1.0f32));
+            assert_eq!(body["repeat_penalty"], json!(1.3f32));
+        }
+    }
+}
+
+/// The local request builder sends DRY fields only when enabled. Remote
+/// isolation is independently exercised through RemoteEndpoint above.
 #[test]
 fn ocr_image_sends_dry_fields_only_when_set() {
     use std::io::{BufRead, BufReader, Read, Write};
@@ -603,16 +961,14 @@ fn ocr_image_sends_dry_fields_only_when_set() {
             let _ = tx.send(body);
         });
 
-        let ep = RemoteEndpoint {
-            base_url: format!("http://127.0.0.1:{port}"),
-            api_key: None,
-            model: None,
-        };
-        ep.ocr_image(
+        ocr_via(
+            &format!("http://127.0.0.1:{port}"),
+            None,
+            None,
             "p",
             "data:image/png;base64,AAAA",
             64,
-            None,
+            0.0,
             None,
             dry_multiplier,
             dry_base,
@@ -625,6 +981,7 @@ fn ocr_image_sends_dry_fields_only_when_set() {
     }
 
     let with = run_once(Some(0.8), Some(2.0));
+    assert_eq!(with["messages"][0]["content"][1]["text"], json!("p"));
     assert_eq!(with["dry_multiplier"], json!(0.8f32));
     assert_eq!(with["dry_allowed_length"], json!(4));
     assert_eq!(with["dry_base"], json!(2.0f32));
@@ -647,13 +1004,14 @@ fn ocr_image_sends_dry_fields_only_when_set() {
 /// `temperature` must always be present on the wire (unlike the Option-gated
 /// DRY/repeat-penalty knobs): `None` resolves to 0 (the historical hardcoded
 /// default), and an explicit value is sent verbatim. Stub HTTP server captures
-/// the request body, mirroring `ocr_image_sends_dry_fields_only_when_set`.
+/// the request body for both transports, including the v2 page/image/instruction
+/// order and the default output budget.
 #[test]
 fn ocr_image_resolves_temperature_default_and_override() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::sync::mpsc;
 
-    fn run_once(temperature: Option<f32>) -> serde_json::Value {
+    fn run_once(temperature: Option<f32>, stream: bool) -> serde_json::Value {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub");
         let port = listener.local_addr().unwrap().port();
         let resp_body = json!({ "choices": [{ "message": { "content": "ok" } }] }).to_string();
@@ -695,32 +1053,64 @@ fn ocr_image_resolves_temperature_default_and_override() {
             base_url: format!("http://127.0.0.1:{port}"),
             api_key: None,
             model: None,
+            ..Default::default()
         };
-        ep.ocr_image(
-            "p",
-            "data:image/png;base64,AAAA",
-            64,
-            temperature,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("ocr");
+        let opts = crate::OcrOptions::default();
+        if stream {
+            ep.ocr_image_stream(
+                &opts.prompt,
+                "data:image/png;base64,AAAA",
+                opts.max_tokens,
+                temperature,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &mut |_| true,
+                &|| false,
+            )
+            .expect("streaming ocr");
+        } else {
+            ep.ocr_image(
+                &opts.prompt,
+                "data:image/png;base64,AAAA",
+                opts.max_tokens,
+                temperature,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("ocr");
+        }
         let body = rx.recv().expect("stub recorded body");
         serde_json::from_slice(&body).expect("body is json")
     }
 
-    let default = run_once(None);
-    assert_eq!(
-        default["temperature"],
-        json!(0.0f32),
-        "None must resolve to 0, the historical hardcoded default"
-    );
+    for stream in [false, true] {
+        let default = run_once(None, stream);
+        assert_eq!(default["temperature"], json!(0.0f32));
+        assert_eq!(default["max_tokens"], json!(8000));
+        assert_eq!(
+            default["messages"],
+            json!([{
+                "role": "user",
+                "content": [
+                    { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } },
+                    { "type": "text", "text": "Multi page parsing." }
+                ]
+            }])
+        );
+        assert_eq!(
+            default.get("stream").and_then(serde_json::Value::as_bool),
+            stream.then_some(true)
+        );
 
-    let explicit = run_once(Some(0.7));
-    assert_eq!(explicit["temperature"], json!(0.7f32));
+        let explicit = run_once(Some(0.7), stream);
+        assert_eq!(explicit["temperature"], json!(0.7f32));
+    }
 }
 
 /// `provider_error` extracts the message from the OpenAI/vLLM/SGLang error
@@ -812,6 +1202,7 @@ fn ocr_image_flags_truncated_from_finish_reason() {
             base_url: format!("http://127.0.0.1:{port}"),
             api_key: None,
             model: None,
+            ..Default::default()
         };
         let out = ep
             .ocr_image(
@@ -849,9 +1240,9 @@ fn sse_streaming_flags_truncated_from_finish_reason() {
     use std::net::TcpListener;
 
     let sse_body = concat!(
-        "data: {\"choices\":[{\"delta\":{\"content\":\"loop\"}}]}\r\n",
-        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\r\n",
-        "data: [DONE]\r\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"loop\"}}]}\r\n\r\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\r\n\r\n",
+        "data: [DONE]\r\n\r\n",
     );
     let http_response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",

@@ -1,0 +1,189 @@
+{
+  "version": 1,
+  "pages": [
+    {
+      "number": 1,
+      "widthPt": 480.0,
+      "heightPt": 675.0,
+      "raw": "<BLOCK>text[50, 42, 504, 65]<FORK>SOURCE PAGE A - PORTRAIT\n<BLOCK>text[50, 69, 711, 93]<FORK>TABLE 1 CONTINUES ON THE NEXT PAGE.\n<BLOCK>text[50, 97, 711, 120]<FORK>THE SHARED PARAGRAPH STARTS ON THIS\n<MERGE>\n<BLOCK>text[50, 123, 375, 146]<FORK>PHYSICAL PAGE AND\n<BLOCK>table[55, 264, 684, 414]<FORK><table><tr><td>ITEM</td><td>VALUE</td></tr><tr><td>ALPHA</td><td>11</td></tr><tr><td>BETA</td><td>22</td></tr></table>\n",
+      "blocks": [
+        {
+          "id": 1,
+          "kind": "text",
+          "level": null,
+          "bbox": {
+            "x1": 50.0,
+            "y1": 42.0,
+            "x2": 504.0,
+            "y2": 65.0
+          },
+          "content": "SOURCE PAGE A - PORTRAIT",
+          "continuationOf": null,
+          "resource": null
+        },
+        {
+          "id": 2,
+          "kind": "text",
+          "level": null,
+          "bbox": {
+            "x1": 50.0,
+            "y1": 69.0,
+            "x2": 711.0,
+            "y2": 93.0
+          },
+          "content": "TABLE 1 CONTINUES ON THE NEXT PAGE.",
+          "continuationOf": null,
+          "resource": null
+        },
+        {
+          "id": 3,
+          "kind": "text",
+          "level": null,
+          "bbox": {
+            "x1": 50.0,
+            "y1": 97.0,
+            "x2": 711.0,
+            "y2": 120.0
+          },
+          "content": "THE SHARED PARAGRAPH STARTS ON THIS",
+          "continuationOf": null,
+          "resource": null
+        },
+        {
+          "id": 4,
+          "kind": "text",
+          "level": null,
+          "bbox": {
+            "x1": 50.0,
+            "y1": 123.0,
+            "x2": 375.0,
+            "y2": 146.0
+          },
+          "content": "PHYSICAL PAGE AND",
+          "continuationOf": 3,
+          "resource": null
+        },
+        {
+          "id": 5,
+          "kind": "table",
+          "level": null,
+          "bbox": {
+            "x1": 55.0,
+            "y1": 264.0,
+            "x2": 684.0,
+            "y2": 414.0
+          },
+          "content": "<table><tr><td>ITEM</td><td>VALUE</td></tr><tr><td>ALPHA</td><td>11</td></tr><tr><td>BETA</td><td>22</td></tr></table>",
+          "continuationOf": null,
+          "resource": null
+        }
+      ],
+      "sourceImage": "resources/source-0000.png"
+    },
+    {
+      "number": 2,
+      "widthPt": 675.0,
+      "heightPt": 480.0,
+      "raw": "<BLOCK>text[33, 62, 374, 94]<FORK>SOURCE PAGE B - LANDSCAPE\n<BLOCK>text[33, 98, 532, 132]<FORK>CONTINUES ON THIS NEXT PHYSICAL PAGE.\n<BLOCK>text[33, 136, 545, 169]<FORK>THIS SENTENCE COMPLETES THE PARAGRAPH.\n<BLOCK>text[34, 173, 277, 205]<FORK>TABLE 1 CONTINUED.\n<BLOCK>table[38, 374, 487, 585]<FORK><table><tr><td>ITEM</td><td>VALUE</td></tr><tr><td>GAMMA</td><td>33</td></tr><tr><td>DELTA</td><td>44</td></tr></table>\n",
+      "blocks": [
+        {
+          "id": 6,
+          "kind": "text",
+          "level": null,
+          "bbox": {
+            "x1": 33.0,
+            "y1": 62.0,
+            "x2": 374.0,
+            "y2": 94.0
+          },
+          "content": "SOURCE PAGE B - LANDSCAPE",
+          "continuationOf": null,
+          "resource": null
+        },
+        {
+          "id": 7,
+          "kind": "text",
+          "level": null,
+          "bbox": {
+            "x1": 33.0,
+            "y1": 98.0,
+            "x2": 532.0,
+            "y2": 132.0
+          },
+          "content": "CONTINUES ON THIS NEXT PHYSICAL PAGE.",
+          "continuationOf": null,
+          "resource": null
+        },
+        {
+          "id": 8,
+          "kind": "text",
+          "level": null,
+          "bbox": {
+            "x1": 33.0,
+            "y1": 136.0,
+            "x2": 545.0,
+            "y2": 169.0
+          },
+          "content": "THIS SENTENCE COMPLETES THE PARAGRAPH.",
+          "continuationOf": null,
+          "resource": null
+        },
+        {
+          "id": 9,
+          "kind": "text",
+          "level": null,
+          "bbox": {
+            "x1": 34.0,
+            "y1": 173.0,
+            "x2": 277.0,
+            "y2": 205.0
+          },
+          "content": "TABLE 1 CONTINUED.",
+          "continuationOf": null,
+          "resource": null
+        },
+        {
+          "id": 10,
+          "kind": "table",
+          "level": null,
+          "bbox": {
+            "x1": 38.0,
+            "y1": 374.0,
+            "x2": 487.0,
+            "y2": 585.0
+          },
+          "content": "<table><tr><td>ITEM</td><td>VALUE</td></tr><tr><td>GAMMA</td><td>33</td></tr><tr><td>DELTA</td><td>44</td></tr></table>",
+          "continuationOf": null,
+          "resource": null
+        }
+      ],
+      "sourceImage": "resources/source-0001.png"
+    },
+    {
+      "number": 3,
+      "widthPt": 480.0,
+      "heightPt": 675.0,
+      "raw": "<｜end▁of▁sentence｜>",
+      "blocks": [
+        {
+          "id": 11,
+          "kind": "__raw__",
+          "level": null,
+          "bbox": null,
+          "content": "<｜end▁of▁sentence｜>",
+          "continuationOf": null,
+          "resource": null
+        }
+      ],
+      "sourceImage": "resources/source-0002.png"
+    }
+  ],
+  "diagnostics": [
+    {
+      "page": 3,
+      "block": 11,
+      "code": "unstructured_text",
+      "message": "Text outside a recognized block retained without geometry."
+    }
+  ]
+}

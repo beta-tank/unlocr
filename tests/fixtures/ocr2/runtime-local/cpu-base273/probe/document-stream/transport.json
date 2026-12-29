@@ -1,0 +1,17 @@
+{
+  "method": "POST",
+  "route": "/v1/chat/completions",
+  "request_bytes": 10474,
+  "request_sha256": "ba0fc9d325fa1d32d055faec5ef652a583428e44c78e5b6b8b2470c00a9b2476",
+  "authenticated": false,
+  "response_headers": {
+    "Server": "llama.cpp",
+    "Content-Type": "text/event-stream"
+  },
+  "http_status": 200,
+  "capture": "HTTP entity body bytes, transfer framing removed by stdlib; SSE framing retained",
+  "headers_seconds": 0.09418593699956546,
+  "elapsed_seconds": 23.76492743899871,
+  "response_bytes": 73667,
+  "response_sha256": "f40550e4f4b45fd77b42909ad22364db94ef38226fffb093628ae39894d65db7"
+}

@@ -1,0 +1,35 @@
+{
+  "finish_reason": null,
+  "done": null,
+  "usage": null,
+  "server_timings": null,
+  "events": 0,
+  "ttft_seconds": null,
+  "nonstream_content_available_seconds": null,
+  "expected_pages": 3,
+  "page_markers": 0,
+  "page_segments": [],
+  "preamble": "",
+  "structural_marker_counts": {
+    "<PAGE>": 0,
+    "<BLOCK>": 0,
+    "<FORK>": 0,
+    "<MERGE>": 0,
+    "<LEVEL0>": 0,
+    "<LEVEL1>": 0,
+    "<LEVEL2>": 0,
+    "<LEVEL3>": 0,
+    "<LEVEL4>": 0
+  },
+  "all_level_markers": [],
+  "errors": [
+    "http_failure",
+    "non_natural_or_missing_finish",
+    "page_count_mismatch"
+  ],
+  "transport_and_page_count_ok": false,
+  "semantic_order_and_continuations": "requires_manual_review",
+  "structural_preservation": "observed markers only; absence is not proof of suppression",
+  "elapsed_seconds": 0.20767654700102867,
+  "completion_tokens_per_wall_second": null
+}

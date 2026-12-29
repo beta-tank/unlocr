@@ -32,6 +32,7 @@ mod settings;
 mod notifications;
 
 // Managed state + command handlers (see module-doc comments above).
+mod cmd_layout;
 mod cmd_model;
 mod cmd_run;
 mod cmd_store;
@@ -88,7 +89,7 @@ pub fn run() {
             // is resolved per-OS at runtime, so the scope is extended here rather
             // than hardcoded in tauri.conf.json. Best-effort: a failure just means
             // previews fail to load (logged), not an app crash.
-            if let Ok(cache) = unlocr::model::cache_dir(None) {
+            if let Ok(cache) = unlocr::model::user_cache_dir() {
                 let previews = cache.join("previews");
                 let _ = std::fs::create_dir_all(&previews);
                 // SECURITY: scope is the `previews` SUBDIR only, never the cache root.
@@ -146,7 +147,6 @@ pub fn run() {
                     }
                 };
                 if unloaded {
-                    *state.server_pid.lock().unwrap_or_else(|p| p.into_inner()) = None;
                     *state.last_used.lock().unwrap_or_else(|p| p.into_inner()) = None;
                     // Tell the UI so the titlebar badge + Run gate reflect the unload.
                     let _ = handle.emit("model://unloaded", ());
@@ -203,7 +203,14 @@ pub fn run() {
         })
         // Managed state holding the warm model + resolved pdftoppm across commands.
         .manage(AppState::default())
+        .manage(cmd_layout::LayoutState::default())
         .invoke_handler(tauri::generate_handler![
+            cmd_layout::layout_pick,
+            cmd_layout::layout_import_artifact,
+            cmd_layout::layout_export,
+            cmd_layout::layout_cancel,
+            cmd_layout::layout_open_output,
+            cmd_store::open_job_artifact,
             preflight,
             run_ocr,
             render_pages,

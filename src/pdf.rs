@@ -2,7 +2,6 @@
 
 use crate::Res;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 /// Run `pdftoppm -png -r <dpi> <pdf> <outdir>/page` and collect the PNGs sorted
@@ -48,8 +47,122 @@ pub fn rasterize_range(
     outdir: &Path,
     dpi: u32,
     range: Option<(u32, Option<u32>)>,
+    on_page: Option<&mut dyn FnMut(usize)>,
+    password: Option<&str>,
+) -> Res<Vec<PathBuf>> {
+    rasterize_range_impl(
+        pdftoppm,
+        pdf,
+        outdir,
+        dpi,
+        range,
+        on_page,
+        password,
+        &|| false,
+        None,
+    )
+}
+
+/// Like `rasterize_range`, with cancellation and an aggregate PNG byte ceiling.
+/// `should_cancel` is checked before spawning, during child polling (even while
+/// the first page is still being written), and before publishing the results.
+/// Cancellation returns an error containing `cancelled`.
+///
+/// `max_output_bytes` bounds the sum of all emitted PNG file lengths, including
+/// the currently-writing page. Only filesystem metadata is read, never image
+/// contents. A final check after child exit also catches fast renders. This is a
+/// polling limit: the child can temporarily overshoot between polls.
+///
+/// Rendering uses a private temporary directory inside `outdir`. Any render,
+/// cancellation or byte-limit error kills/reaps the child and discards the entire
+/// partial range, preserving existing/unrelated files in `outdir`. On success,
+/// page files are published as `outdir/page-N.png` (replacing matching old pages).
+/// The returned list contains only this invocation's pages, in page order.
+#[allow(clippy::too_many_arguments)]
+pub fn rasterize_range_controlled(
+    pdftoppm: &Path,
+    pdf: &Path,
+    outdir: &Path,
+    dpi: u32,
+    range: Option<(u32, Option<u32>)>,
+    on_page: Option<&mut dyn FnMut(usize)>,
+    password: Option<&str>,
+    should_cancel: &dyn Fn() -> bool,
+    max_output_bytes: Option<u64>,
+) -> Res<Vec<PathBuf>> {
+    if should_cancel() {
+        return Err("cancelled".into());
+    }
+    let staging = tempfile::Builder::new()
+        .prefix(".raster-")
+        .tempdir_in(outdir)?;
+    let pages = rasterize_range_impl(
+        pdftoppm,
+        pdf,
+        staging.path(),
+        dpi,
+        range,
+        on_page,
+        password,
+        should_cancel,
+        max_output_bytes,
+    )?;
+    if should_cancel() {
+        return Err("cancelled".into());
+    }
+
+    // Keep overwritten files in staging until publication finishes, so even a
+    // filesystem failure can roll back this range without touching other files.
+    let backups = staging.path().join("previous");
+    std::fs::create_dir(&backups)?;
+    let mut published = Vec::new();
+    let mut replaced = Vec::new();
+    let result = (|| -> Res<()> {
+        for page in pages {
+            if should_cancel() {
+                return Err("cancelled".into());
+            }
+            let name = page.file_name().ok_or("raster page has no filename")?;
+            let dest = outdir.join(name);
+            if dest.try_exists()? {
+                // Never move directories or symlinks masquerading as old pages.
+                if !std::fs::symlink_metadata(&dest)?.file_type().is_file() {
+                    return Err(
+                        format!("raster output is not a regular file: {}", dest.display()).into(),
+                    );
+                }
+                let backup = backups.join(name);
+                std::fs::rename(&dest, &backup)?;
+                replaced.push((backup, dest.clone()));
+            }
+            std::fs::rename(&page, &dest)?;
+            published.push(dest);
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        for page in &published {
+            let _ = std::fs::remove_file(page);
+        }
+        for (backup, dest) in replaced.into_iter().rev() {
+            let _ = std::fs::rename(backup, dest);
+        }
+        return Err(error);
+    }
+    Ok(published)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_range_impl(
+    pdftoppm: &Path,
+    pdf: &Path,
+    outdir: &Path,
+    dpi: u32,
+    range: Option<(u32, Option<u32>)>,
     mut on_page: Option<&mut dyn FnMut(usize)>,
     password: Option<&str>,
+    should_cancel: &dyn Fn() -> bool,
+    max_output_bytes: Option<u64>,
 ) -> Res<Vec<PathBuf>> {
     let prefix = outdir.join("page");
     // pdftoppm has no `--` end-of-options guard, so a relative path that begins
@@ -59,7 +172,7 @@ pub fn rasterize_range(
         Some(s) if s.starts_with('-') => Path::new(".").join(pdf),
         _ => pdf.to_path_buf(),
     };
-    let mut cmd = Command::new(pdftoppm);
+    let mut cmd = crate::process::command(pdftoppm);
     cmd.arg("-png").arg("-r").arg(dpi.to_string());
     if let Some((first, last)) = range {
         cmd.arg("-f").arg(first.to_string());
@@ -74,42 +187,64 @@ pub fn rasterize_range(
     if let Some(pw) = password {
         cmd.arg("-upw").arg(pw);
     }
-    let mut child = cmd.arg(&pdf_arg).arg(&prefix).spawn()?;
-    let mut last_count = 0usize;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(e) => {
-                // try_wait() itself failed (rare OS-level condition): the child
-                // may still be running. Child::drop does not kill or wait on the
-                // process, so reap/kill it here before propagating rather than
-                // orphaning pdftoppm.
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(e.into());
-            }
-        }
-        std::thread::sleep(POLL_INTERVAL);
-        let count = collect_pages(outdir).len();
-        if count != last_count {
-            last_count = count;
-            if let Some(cb) = on_page.as_mut() {
-                cb(count);
-            }
-        }
-    };
-    if !status.success() {
-        return Err(format!("pdftoppm failed ({status})").into());
+    if should_cancel() {
+        return Err("cancelled".into());
     }
+    let mut child = cmd.arg(&pdf_arg).arg(&prefix).spawn()?;
+    let result = (|| -> Res<Vec<PathBuf>> {
+        let mut last_count = 0usize;
+        loop {
+            if should_cancel() {
+                return Err("cancelled".into());
+            }
+            // Check before and after observing exit: the last page can grow
+            // between the poll and try_wait, even for a very fast child.
+            let pages = collect_pages(outdir);
+            check_output_bytes(&pages, max_output_bytes)?;
+            let count = pages.len();
+            if count != last_count {
+                last_count = count;
+                if let Some(cb) = on_page.as_mut() {
+                    cb(count);
+                }
+            }
+            if let Some(status) = child.try_wait()? {
+                if !status.success() {
+                    return Err(format!("pdftoppm failed ({status})").into());
+                }
+                let pages = collect_pages(outdir);
+                check_output_bytes(&pages, max_output_bytes)?;
+                // Empty means the requested range is past EOF; the caller
+                // decides whether that is an error, just as in rasterize_range.
+                return Ok(pages);
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    })();
+    if result.is_err() {
+        // Child::drop neither kills nor reaps. Do both on cancellation, limit,
+        // metadata and try_wait errors before staging can be removed.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
 
-    let pages = collect_pages(outdir);
-    // An empty result means pdftoppm ran cleanly but emitted nothing (the
-    // requested page/range is past EOF). That is a value, not an error: callers
-    // decide what an empty page set means (render_page -> out of range, ocr_pages
-    // -> explicit "produced no pages"). Real failures (non-zero exit, spawn,
-    // malformed PDF) already returned Err above.
-    Ok(pages)
+fn check_output_bytes(pages: &[PathBuf], max_output_bytes: Option<u64>) -> Res<()> {
+    if let Some(limit) = max_output_bytes {
+        let mut total = 0u64;
+        for page in pages {
+            total = total
+                .checked_add(std::fs::metadata(page)?.len())
+                .ok_or("raster output byte count overflow")?;
+            if total > limit {
+                return Err(
+                    format!("raster output exceeds max_output_bytes ({total} > {limit})").into(),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Collect the page PNGs already in `outdir`, sorted by page number. Returns an
@@ -180,7 +315,7 @@ pub fn info(pdftoppm: &Path, pdf: &Path, password: Option<&str>) -> Res<PdfInfo>
         "pdfinfo not found next to pdftoppm (it ships in the same poppler install; \
          reinstalling poppler should add it)",
     )?;
-    let mut cmd = Command::new(&pdfinfo);
+    let mut cmd = crate::process::command(&pdfinfo);
     if let Some(pw) = password {
         cmd.arg("-upw").arg(pw);
     }
@@ -226,7 +361,7 @@ pub fn info(pdftoppm: &Path, pdf: &Path, password: Option<&str>) -> Res<PdfInfo>
 /// fallback) instead of re-deriving it from `info`.
 pub fn can_open(pdftoppm: &Path, pdf: &Path, password: Option<&str>) -> bool {
     if let Some(pdfinfo) = sibling_pdfinfo(pdftoppm) {
-        let mut cmd = Command::new(&pdfinfo);
+        let mut cmd = crate::process::command(&pdfinfo);
         if let Some(pw) = password {
             cmd.arg("-upw").arg(pw);
         }
@@ -263,7 +398,7 @@ pub fn needs_user_password(pdftoppm: &Path, pdf: &Path) -> bool {
         return false;
     }
     match sibling_pdfinfo(pdftoppm) {
-        Some(pdfinfo) => match Command::new(&pdfinfo).arg(pdf).output() {
+        Some(pdfinfo) => match crate::process::command(&pdfinfo).arg(pdf).output() {
             Ok(o) if !o.status.success() => String::from_utf8_lossy(&o.stderr)
                 .to_lowercase()
                 .contains("password"),
@@ -327,6 +462,304 @@ mod tests {
         assert_eq!(trailing_number(Path::new("/tmp/page-12.png")), Some(12));
         assert_eq!(trailing_number(Path::new("/tmp/page-007.png")), Some(7));
         assert_eq!(trailing_number(Path::new("/tmp/nope.png")), None);
+    }
+
+    #[cfg(unix)]
+    fn stub_renderer(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("pdftoppm-stub");
+        // The last argument is the output prefix, just as for real pdftoppm.
+        // Only shell builtins are used so killing the child leaves no descendants.
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nset -eu\nfor prefix do :; done\nstage=${{prefix%/*}}\nroot=${{stage%/*}}\nprintf '%s' \"$$\" > \"$root/stub.pid\"\n{body}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    fn assert_stub_reaped(outdir: &Path) {
+        let pid: i32 = std::fs::read_to_string(outdir.join("stub.pid"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        // libc is a Linux-only dependency in this workspace.
+        #[cfg(target_os = "linux")]
+        {
+            let mut status = 0;
+            // A live child returns 0, an unreaped zombie returns its PID. ECHILD
+            // proves kill + wait completed rather than merely sending a signal.
+            assert_eq!(
+                unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) },
+                -1
+            );
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ECHILD)
+            );
+            assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert!(!crate::process::command("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    #[cfg(unix)]
+    fn seed_unrelated_output(outdir: &Path) {
+        for name in ["notes.png", "notes-1.png", "page-99.png", "page-1.png"] {
+            std::fs::write(outdir.join(name), b"existing").unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn assert_only_unrelated_output_remains(outdir: &Path) {
+        for name in ["notes.png", "notes-1.png", "page-99.png", "page-1.png"] {
+            assert_eq!(std::fs::read(outdir.join(name)).unwrap(), b"existing");
+        }
+        assert!(std::fs::read_dir(outdir).unwrap().all(|entry| {
+            let path = entry.unwrap().path();
+            !path.is_dir() && path.file_name().unwrap() != "page-2.png"
+        }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn controlled_cancels_and_reaps_during_active_first_page() {
+        let tools = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        seed_unrelated_output(out.path());
+        let stub = stub_renderer(
+            tools.path(),
+            "printf 'partial' > \"$prefix-1.png\"\nprintf ready > \"$root/ready\"\nwhile :; do :; done",
+        );
+        let start = std::time::Instant::now();
+        let ready = std::cell::Cell::new(false);
+        let cancel = || {
+            let active = out.path().join("ready").exists();
+            ready.set(ready.get() || active);
+            active || start.elapsed() > std::time::Duration::from_secs(5)
+        };
+        let error = super::rasterize_range_controlled(
+            &stub,
+            Path::new("unused.pdf"),
+            out.path(),
+            72,
+            Some((1, Some(2))),
+            None,
+            Some("-password with spaces"),
+            &cancel,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "cancelled");
+        assert!(
+            ready.get(),
+            "cancellation must occur during the active page"
+        );
+        assert_stub_reaped(out.path());
+        assert_only_unrelated_output_remains(out.path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn controlled_caps_a_growing_file_without_a_new_page() {
+        let tools = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        seed_unrelated_output(out.path());
+        let stub = stub_renderer(
+            tools.path(),
+            "printf 1234 > \"$prefix-1.png\"\nwhile [ ! -f \"$root/grow\" ]; do :; done\nprintf 56789012 >> \"$prefix-1.png\"\nwhile :; do :; done",
+        );
+        let mut seen = Vec::new();
+        let mut on_page = |count| {
+            seen.push(count);
+            std::fs::write(out.path().join("grow"), b"go").unwrap();
+        };
+        let start = std::time::Instant::now();
+        let error = super::rasterize_range_controlled(
+            &stub,
+            Path::new("unused.pdf"),
+            out.path(),
+            72,
+            Some((1, Some(1))),
+            Some(&mut on_page),
+            None,
+            &|| start.elapsed() > std::time::Duration::from_secs(5),
+            Some(8),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("max_output_bytes (12 > 8)"),
+            "{error}"
+        );
+        assert_eq!(seen, [1], "size checks must not depend on a new file count");
+        assert_stub_reaped(out.path());
+        assert_only_unrelated_output_remains(out.path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn controlled_caps_aggregate_bytes_including_fast_child_exit() {
+        let tools = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        seed_unrelated_output(out.path());
+        let stub = stub_renderer(
+            tools.path(),
+            "printf 123456 > \"$prefix-1.png\"\nprintf 123456 > \"$prefix-2.png\"",
+        );
+        let error = super::rasterize_range_controlled(
+            &stub,
+            Path::new("unused.pdf"),
+            out.path(),
+            72,
+            Some((1, Some(2))),
+            None,
+            None,
+            &|| false,
+            Some(10),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("max_output_bytes (12 > 10)"),
+            "{error}"
+        );
+        assert_stub_reaped(out.path());
+        assert_only_unrelated_output_remains(out.path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn controlled_preserves_command_arguments_and_returns_only_rendered_pages() {
+        let tools = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        seed_unrelated_output(out.path());
+        let stub = stub_renderer(
+            tools.path(),
+            r#"[ "$#" -eq 11 ]
+[ "$1" = -png ] && [ "$2" = -r ] && [ "$3" = 91 ]
+[ "$4" = -f ] && [ "$5" = 2 ] && [ "$6" = -l ] && [ "$7" = 2 ]
+[ "$8" = -upw ] && [ "$9" = '-password with spaces' ]
+[ "${10}" = './-fixture.pdf' ]
+printf 1234 > "$prefix-2.png""#,
+        );
+        let pages = super::rasterize_range_controlled(
+            &stub,
+            Path::new("-fixture.pdf"),
+            out.path(),
+            91,
+            Some((2, Some(2))),
+            None,
+            Some("-password with spaces"),
+            &|| false,
+            Some(4),
+        )
+        .expect("same pdftoppm arguments, with existing pages excluded from the cap");
+        assert_eq!(pages, [out.path().join("page-2.png")]);
+        assert_eq!(std::fs::read(&pages[0]).unwrap(), b"1234");
+        std::fs::remove_file(&pages[0]).unwrap();
+        assert_stub_reaped(out.path());
+        assert_only_unrelated_output_remains(out.path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn controlled_failed_child_discards_partial_range() {
+        let tools = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        seed_unrelated_output(out.path());
+        let stub = stub_renderer(
+            tools.path(),
+            "printf partial > \"$prefix-1.png\"\nprintf partial > \"$prefix-2.png\"\nexit 7",
+        );
+        let error = super::rasterize_range_controlled(
+            &stub,
+            Path::new("unused.pdf"),
+            out.path(),
+            72,
+            Some((1, Some(2))),
+            None,
+            None,
+            &|| false,
+            None,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("pdftoppm failed"), "{error}");
+        assert_stub_reaped(out.path());
+        assert_only_unrelated_output_remains(out.path());
+    }
+
+    #[test]
+    fn controlled_pre_cancel_does_not_spawn() {
+        let out = tempfile::tempdir().unwrap();
+        let error = super::rasterize_range_controlled(
+            Path::new("nonexistent-pdftoppm"),
+            Path::new("unused.pdf"),
+            out.path(),
+            72,
+            None,
+            None,
+            None,
+            &|| true,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "cancelled");
+        assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn controlled_real_pdf_smoke_and_byte_ceiling() {
+        if crate::process::command("pdftoppm")
+            .arg("-v")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_err()
+        {
+            eprintln!("skipping controlled_real_pdf_smoke_and_byte_ceiling: pdftoppm not on PATH");
+            return;
+        }
+        let pdf_dir = tempfile::tempdir().unwrap();
+        let pdf = pdf_dir.path().join("fixture.pdf");
+        std::fs::write(&pdf, minimal_two_page_pdf()).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let render = |limit| {
+            super::rasterize_range_controlled(
+                Path::new("pdftoppm"),
+                &pdf,
+                out.path(),
+                72,
+                Some((2, None)),
+                None,
+                None,
+                &|| false,
+                limit,
+            )
+        };
+        let pages = render(Some(1024 * 1024)).expect("controlled PDF render");
+        assert_eq!(pages.len(), 1);
+        assert_eq!(trailing_number(&pages[0]), Some(2));
+        assert_eq!(pages[0].parent(), Some(out.path()));
+        assert_eq!(png_dimensions(&pages[0]), Some((100, 100)));
+        let size = std::fs::metadata(&pages[0]).unwrap().len();
+        assert_eq!(render(Some(size)).unwrap(), pages, "exact cap must fit");
+        let original = std::fs::read(&pages[0]).unwrap();
+        let error = render(Some(size - 1)).unwrap_err();
+        assert!(error.to_string().contains("max_output_bytes"), "{error}");
+        assert_eq!(std::fs::read(&pages[0]).unwrap(), original);
+        assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 1);
     }
 
     // EH-0002 acceptance evidence: prove the `dpi` parameter actually reaches

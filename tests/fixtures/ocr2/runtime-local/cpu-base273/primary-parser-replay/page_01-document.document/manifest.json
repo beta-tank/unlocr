@@ -1,0 +1,311 @@
+{
+  "version": 1,
+  "privacy_note": "Original local paths normalized relative to this bundle; local-path-derived document ID replaced with a public fixture label.",
+  "source": {
+    "document_id": "ordered-images:public-three-page-fixture",
+    "ordered_images": true,
+    "pages": [
+      {
+        "source_page": 1,
+        "original_path": "../../probe/page_01.png"
+      },
+      {
+        "source_page": 2,
+        "original_path": "../../probe/page_02.png"
+      },
+      {
+        "source_page": 3,
+        "original_path": "../../probe/page_03.png"
+      }
+    ]
+  },
+  "completeness": "complete",
+  "stop_reason": null,
+  "expected_pages": 3,
+  "completed_pages": 3,
+  "plan": {
+    "requested": "document",
+    "effective": "document",
+    "reason": "joint Document request explicitly requested; WARNING: explicit experimental multi-page inference is unverified; backend context is unknown: configured context_size is an estimate, not proven fit; estimated capacity=4 pages (context=5, output=4, payload=11, pages_per_request=None); backend page guard=None; vision=4641 tokens/page, reserve=1024; all token/payload figures are pre-rasterization estimates, actual bytes must be checked; pinned processor startup vision policy is Gundam/unknown (client options cannot establish Base)",
+    "windows": [
+      {
+        "source_pages": [
+          1,
+          2,
+          3
+        ],
+        "max_output_tokens": 1536,
+        "estimated_input_tokens": 15062
+      }
+    ],
+    "estimated": true,
+    "context_limit": 32768,
+    "profile": "pinned_llama",
+    "verified": false
+  },
+  "layout": "layout.json",
+  "layout_available": true,
+  "request_records": "request-records.json",
+  "requests": [
+    {
+      "window_index": 0,
+      "source_pages": [
+        1,
+        2,
+        3
+      ],
+      "path": "requests/window-0000.raw.txt"
+    }
+  ],
+  "derived_pages": [
+    {
+      "source_page": 1,
+      "path": "pages/page-1.raw.txt",
+      "derivative": true
+    },
+    {
+      "source_page": 2,
+      "path": "pages/page-2.raw.txt",
+      "derivative": true
+    },
+    {
+      "source_page": 3,
+      "path": "pages/page-3.raw.txt",
+      "derivative": true
+    }
+  ],
+  "resources": [
+    {
+      "path": "resources/source-0000.png",
+      "bytes": 2860,
+      "sha256": "58586587ebdbf85e42d482c350be4d6fdf21f563eea9948cf4ea45274bd504da"
+    },
+    {
+      "path": "resources/source-0001.png",
+      "bytes": 2694,
+      "sha256": "594e57e3a787848eb6c646581654add950c56861477af017a53afc6a4592fbd2"
+    },
+    {
+      "path": "resources/source-0002.png",
+      "bytes": 1658,
+      "sha256": "31815b4aab070f8bffe39dce677cb28419eaf2b5ba34368629f660009f5b29ef"
+    }
+  ],
+  "logical_exports": [
+    {
+      "format": "markdown",
+      "path": "logical.md",
+      "source_spans": [
+        {
+          "outputGroup": 0,
+          "outputStart": 0,
+          "outputEnd": 24,
+          "sourcePage": 1,
+          "sourcePageIndex": 0,
+          "blockIds": [
+            1
+          ]
+        },
+        {
+          "outputGroup": 1,
+          "outputStart": 26,
+          "outputEnd": 61,
+          "sourcePage": 1,
+          "sourcePageIndex": 0,
+          "blockIds": [
+            2
+          ]
+        },
+        {
+          "outputGroup": 2,
+          "outputStart": 63,
+          "outputEnd": 116,
+          "sourcePage": 1,
+          "sourcePageIndex": 0,
+          "blockIds": [
+            3,
+            4
+          ]
+        },
+        {
+          "outputGroup": 3,
+          "outputStart": 118,
+          "outputEnd": 236,
+          "sourcePage": 1,
+          "sourcePageIndex": 0,
+          "blockIds": [
+            5
+          ]
+        },
+        {
+          "outputGroup": 4,
+          "outputStart": 238,
+          "outputEnd": 263,
+          "sourcePage": 2,
+          "sourcePageIndex": 1,
+          "blockIds": [
+            6
+          ]
+        },
+        {
+          "outputGroup": 5,
+          "outputStart": 265,
+          "outputEnd": 302,
+          "sourcePage": 2,
+          "sourcePageIndex": 1,
+          "blockIds": [
+            7
+          ]
+        },
+        {
+          "outputGroup": 6,
+          "outputStart": 304,
+          "outputEnd": 342,
+          "sourcePage": 2,
+          "sourcePageIndex": 1,
+          "blockIds": [
+            8
+          ]
+        },
+        {
+          "outputGroup": 7,
+          "outputStart": 344,
+          "outputEnd": 362,
+          "sourcePage": 2,
+          "sourcePageIndex": 1,
+          "blockIds": [
+            9
+          ]
+        },
+        {
+          "outputGroup": 8,
+          "outputStart": 364,
+          "outputEnd": 483,
+          "sourcePage": 2,
+          "sourcePageIndex": 1,
+          "blockIds": [
+            10
+          ]
+        },
+        {
+          "outputGroup": 9,
+          "outputStart": 485,
+          "outputEnd": 512,
+          "sourcePage": 3,
+          "sourcePageIndex": 2,
+          "blockIds": [
+            11
+          ]
+        }
+      ]
+    },
+    {
+      "format": "text",
+      "path": "logical.txt",
+      "source_spans": [
+        {
+          "outputGroup": 0,
+          "outputStart": 0,
+          "outputEnd": 24,
+          "sourcePage": 1,
+          "sourcePageIndex": 0,
+          "blockIds": [
+            1
+          ]
+        },
+        {
+          "outputGroup": 1,
+          "outputStart": 26,
+          "outputEnd": 61,
+          "sourcePage": 1,
+          "sourcePageIndex": 0,
+          "blockIds": [
+            2
+          ]
+        },
+        {
+          "outputGroup": 2,
+          "outputStart": 63,
+          "outputEnd": 116,
+          "sourcePage": 1,
+          "sourcePageIndex": 0,
+          "blockIds": [
+            3,
+            4
+          ]
+        },
+        {
+          "outputGroup": 3,
+          "outputStart": 118,
+          "outputEnd": 145,
+          "sourcePage": 1,
+          "sourcePageIndex": 0,
+          "blockIds": [
+            5
+          ]
+        },
+        {
+          "outputGroup": 4,
+          "outputStart": 147,
+          "outputEnd": 172,
+          "sourcePage": 2,
+          "sourcePageIndex": 1,
+          "blockIds": [
+            6
+          ]
+        },
+        {
+          "outputGroup": 5,
+          "outputStart": 174,
+          "outputEnd": 211,
+          "sourcePage": 2,
+          "sourcePageIndex": 1,
+          "blockIds": [
+            7
+          ]
+        },
+        {
+          "outputGroup": 6,
+          "outputStart": 213,
+          "outputEnd": 251,
+          "sourcePage": 2,
+          "sourcePageIndex": 1,
+          "blockIds": [
+            8
+          ]
+        },
+        {
+          "outputGroup": 7,
+          "outputStart": 253,
+          "outputEnd": 271,
+          "sourcePage": 2,
+          "sourcePageIndex": 1,
+          "blockIds": [
+            9
+          ]
+        },
+        {
+          "outputGroup": 8,
+          "outputStart": 273,
+          "outputEnd": 301,
+          "sourcePage": 2,
+          "sourcePageIndex": 1,
+          "blockIds": [
+            10
+          ]
+        },
+        {
+          "outputGroup": 9,
+          "outputStart": 303,
+          "outputEnd": 330,
+          "sourcePage": 3,
+          "sourcePageIndex": 2,
+          "blockIds": [
+            11
+          ]
+        }
+      ]
+    }
+  ],
+  "source_spans": "source-spans.json"
+}

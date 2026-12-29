@@ -1,5 +1,23 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKind {
+    Primary,
+    LayoutPdf,
+    LayoutJson,
+    RawResponse,
+    Manifest,
+    Resource,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Artifact {
+    pub kind: ArtifactKind,
+    pub path: String,
+}
+
 /// One OCR run as the Library/Board UI renders it. Field names are camelCase on
 /// the wire so the JS side reads `job.inputPath`, `job.outputPath`, etc. without
 /// a rename layer. `options` mirrors the `OcrOptions` the run actually used.
@@ -10,6 +28,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
+    #[serde(default)]
+    pub artifacts: Vec<Artifact>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
     /// Stable id. `<unix_secs>-<input-stem>-<path_hash>-<seq>`: the path hash
     /// disambiguates same-stem inputs from different folders, and the per-process
     /// seq makes two runs of the same file in the same second distinct.
@@ -49,6 +71,9 @@ pub struct Job {
 /// a partial snapshot (backend/output_mode known, page_count unknown).
 #[derive(Clone, Debug, Default)]
 pub struct JobMetrics {
+    pub effective_config: Option<serde_json::Value>,
+    pub artifacts: Vec<Artifact>,
+    pub warnings: Vec<String>,
     pub page_count: Option<u32>,
     pub duration_ms: Option<u64>,
     pub backend: String,
@@ -62,6 +87,9 @@ pub struct JobMetrics {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobOptions {
+    /// Backend-derived load + resolved run configuration; unknown for old history.
+    #[serde(default)]
+    pub effective_config: Option<serde_json::Value>,
     pub quant: String,
     pub max_tokens: u32,
     pub dpi: u32,
@@ -80,11 +108,17 @@ impl JobOptions {
         keep_images: bool,
     ) -> Self {
         Self {
+            effective_config: None,
             quant: quant.to_string(),
             max_tokens,
             dpi,
             prompt: prompt.to_string(),
             keep_images,
         }
+    }
+
+    pub fn with_effective_config(mut self, config: serde_json::Value) -> Self {
+        self.effective_config = Some(config);
+        self
     }
 }

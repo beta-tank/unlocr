@@ -27,6 +27,7 @@ pub(crate) async fn run_ocr(
     dpi: Option<u32>,
     prompt: Option<String>,
     keep_images: Option<bool>,
+    save_layout_pdf: Option<bool>,
     repeat_penalty: Option<f32>,
     dry_multiplier: Option<f32>,
     dry_base: Option<f32>,
@@ -38,7 +39,18 @@ pub(crate) async fn run_ocr(
     quant: Option<String>,
     output_mode: Option<String>,
     passwords: Option<Vec<String>>,
+    repetition_profile: Option<String>,
+    result_format: Option<String>,
+    processing_mode: Option<unlocr::ProcessingMode>,
+    pages_per_request: Option<usize>,
+    max_output_tokens: Option<u32>,
+    save_document: Option<bool>,
+    image_document: Option<Vec<String>>,
 ) -> Result<RunResult, String> {
+    // An explicit container is one job, not a batch selected by inference mode.
+    let inputs = validation::input_identities(inputs, image_document.as_deref())?;
+    let ordered_images =
+        image_document.map(|paths| paths.into_iter().map(PathBuf::from).collect::<Vec<_>>());
     let (mut opts, mode) = validation::validate_and_prepare_options(
         &inputs,
         out_file.as_deref(),
@@ -56,7 +68,9 @@ pub(crate) async fn run_ocr(
         last_page,
         output_mode.as_deref(),
         passwords,
+        result_format.as_deref(),
     )?;
+    opts.save_layout_pdf = save_layout_pdf.unwrap_or(false);
 
     let out_dir = PathBuf::from(out_dir);
 
@@ -79,47 +93,63 @@ pub(crate) async fn run_ocr(
             .ok_or("load a model first")?;
 
         let mut results = Vec::with_capacity(inputs.len());
+        let mut artifacts = Vec::new();
+        let mut warnings = Vec::new();
         // Accumulates the combined markdown of the processed input(s) so the
         // frontend can render a preview in `pages` mode (no combined file there).
         let mut combined_acc = String::new();
         let mut errors = Vec::new();
         let mut stopped = false;
 
-        let job_opts = JobOptions::from_opts(
-            quant.as_deref().unwrap_or(&opts.quant),
-            opts.max_tokens,
-            opts.dpi,
-            &opts.prompt,
-            opts.keep_images,
-        );
-
-        let is_local;
+        // The run's backend comes from the held model, never stale form fields.
+        let _ = quant;
+        let mut effective_config;
         {
             let guard = state.model.lock().unwrap_or_else(|p| p.into_inner());
             let lm = guard.as_ref().ok_or("load a model first")?;
-            is_local = matches!(&lm.backend, Backend::Local(_));
+            let is_local = matches!(&lm.backend, Backend::Local(_));
+            opts.remote_profile = lm.effective_config.remote_profile;
+            opts.image_max_tokens = lm.effective_config.image_max_tokens;
+            opts.chat_template = lm.effective_config.chat_template.clone();
 
-            // Local GGUF quants fall into infinite-loop output on dense pages; a
-            // repeat penalty escapes it. Default to 1.3 when the user left the
-            // field blank (None). An explicit value wins; remote (full-precision
-            // vLLM) is left alone, it does not exhibit the quant loop.
-            if is_local && opts.repeat_penalty.is_none() {
-                opts.repeat_penalty = Some(1.3);
+            let profile = validation::apply_repetition_profile(
+                &mut opts,
+                is_local,
+                repetition_profile.as_deref(),
+            )?;
+            validation::apply_document_options(
+                &mut opts,
+                processing_mode,
+                pages_per_request,
+                max_output_tokens,
+                save_document,
+            )?;
+            effective_config = types::effective_run_config(
+                lm,
+                &opts,
+                mode,
+                &profile,
+                result_format.as_deref().unwrap_or("markdown"),
+            )?;
+            if let Some(images) = &ordered_images {
+                effective_config["inputKind"] = "ordered-images".into();
+                effective_config["orderedImages"] = serde_json::json!(images);
             }
-            // Same gating for the DRY sampler (any local GGUF quant): it stands in
-            // for the loop-preventing ngram processor that does not ship in the
-            // GGUF. Explicit value (including 0 = off) wins; remote is left alone
-            // (llama.cpp-only field). dry_base has no injected default (opt-in
-            // only, server default 1.75 applies when unset).
-            if is_local && opts.dry_multiplier.is_none() {
-                opts.dry_multiplier = Some(1.0);
-            }
+            let job_opts = JobOptions::from_opts(
+                lm.effective_config.quant.as_deref().unwrap_or(""),
+                opts.max_tokens,
+                opts.dpi,
+                &opts.prompt,
+                opts.keep_images,
+            )
+            .with_effective_config(effective_config.clone());
 
             for input in &inputs {
                 match worker::process_single_input(
                     &app,
                     &state,
                     input,
+                    ordered_images.as_deref(),
                     &opts,
                     &job_opts,
                     mode,
@@ -129,6 +159,9 @@ pub(crate) async fn run_ocr(
                     &pdftoppm,
                     &mut results,
                     &mut combined_acc,
+                    &mut artifacts,
+                    &mut warnings,
+                    &mut effective_config,
                 ) {
                     Ok(Some(())) => {}
                     Ok(None) => {
@@ -137,23 +170,19 @@ pub(crate) async fn run_ocr(
                     }
                     Err(e) => {
                         errors.push(e);
+                        if state.cancel.load(Ordering::SeqCst) {
+                            stopped = true;
+                            break;
+                        }
                         continue;
                     }
                 }
             }
         }
 
-        if stopped {
-            *state.model.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            *state.server_pid.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            return Err("stopped".to_string());
-        }
-        let tail_stop = state.cancel.swap(false, Ordering::SeqCst);
-        if tail_stop && is_local {
-            *state.model.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            *state.server_pid.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        }
-
+        // Cancellation only closes the generation request, so retain the warm
+        // backend for the next run. A late Stop after completion is harmless.
+        state.cancel.store(false, Ordering::SeqCst);
         if !errors.is_empty() {
             if results.is_empty() {
                 return Err(errors.join("; "));
@@ -163,11 +192,19 @@ pub(crate) async fn run_ocr(
                 errors.len(),
                 errors.join("; ")
             );
+            warnings.extend(errors);
+        }
+        if stopped && artifacts.is_empty() {
+            return Err("stopped".to_string());
         }
 
         Ok(RunResult {
             paths: results,
             combined: combined_acc,
+            effective_config,
+            artifacts,
+            warnings,
+            stopped,
         })
     })
     .await;
@@ -184,7 +221,6 @@ pub(crate) async fn run_ocr(
         Err(e) => {
             let state = app_for_join.state::<AppState>();
             *state.model.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            *state.server_pid.lock().unwrap_or_else(|p| p.into_inner()) = None;
             Err(format!("ocr worker join failed: {e}"))
         }
     }

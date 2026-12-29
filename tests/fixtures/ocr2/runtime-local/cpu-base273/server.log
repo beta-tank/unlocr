@@ -1,0 +1,47 @@
+warning: no usable GPU found, --gpu-layers option will be ignored
+warning: one possible reason is that llama.cpp was compiled without GPU support
+warning: consult docs/build.md for compilation instructions
+0.00.001.267 I srv  llama_server: initializing ...
+0.00.001.281 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.001.674 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+0.00.004.012 I srv    load_model: loading model '/tmp/opencode/ocr2-runtime/Unlimited-OCR-2-AD-Q4_K.gguf'
+0.01.942.241 I cmn          init: llama threadpool init, n_threads = 8
+0.02.546.709 I srv    load_model: loaded multimodal model, '/tmp/opencode/ocr2-runtime/mmproj-Unlimited-OCR-2-F16.gguf'
+0.02.729.406 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 32768, kv_unified = 'false'
+0.02.732.578 I srv  server_run_i: model loaded
+0.02.732.593 I srv  server_on_li: listening on http://127.0.0.1:60323
+0.04.929.506 I slot get_availabl: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1
+0.04.929.538 I slot launch_slot_: id  0 | task 1 | processing task, is_child = 0
+0.22.896.483 I slot print_timing: id  0 | task 1 | prompt processing, n_tokens =    276, progress = 0.33, t =  17.97 s / 15.36 tokens per second
+0.23.663.881 I slot print_timing: id  0 | task 1 | prompt processing, n_tokens =    550, progress = 0.67, t =  18.73 s / 29.36 tokens per second
+0.25.026.224 I slot print_timing: id  0 | task 1 | n_gen =    108, tg =  35.40 t/s, tg_3s =  35.73 t/s
+0.28.048.147 I slot print_timing: id  0 | task 1 | n_gen =    219, tg =  36.06 t/s, tg_3s =  36.73 t/s
+0.30.360.362 I slot print_timing: id  0 | task 1 | prompt eval time =   19527.24 ms /   827 tokens (   23.61 ms per token,    42.35 tokens per second)
+0.30.360.439 I slot print_timing: id  0 | task 1 |        eval time =    8356.92 ms /   300 tokens (   27.95 ms per token,    35.78 tokens per second)
+0.30.360.440 I slot print_timing: id  0 | task 1 |       total time =   27884.16 ms /  1127 tokens
+0.30.360.441 I slot print_timing: id  0 | task 1 |    graphs reused =          0
+0.30.360.441 I slot print_timing: id  0 | task 1 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.30.360.491 I slot      release: id  0 | task 1 | stop processing: n_tokens = 1126, truncated = 0
+0.30.460.215 I slot get_availabl: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 1.000 (> 0.100 thold), f_keep = 0.734
+0.30.460.247 I slot launch_slot_: id  0 | task 305 | processing task, is_child = 0
+0.44.348.188 I slot print_timing: id  0 | task 305 | prompt processing, n_tokens =    276, progress = 0.33, t =  13.89 s / 19.87 tokens per second
+0.45.070.258 I slot print_timing: id  0 | task 305 | prompt processing, n_tokens =    550, progress = 0.67, t =  14.61 s / 37.65 tokens per second
+0.48.869.315 I slot print_timing: id  0 | task 305 | n_gen =    107, tg =  35.19 t/s, tg_3s =  35.52 t/s
+0.51.878.131 I slot print_timing: id  0 | task 305 | n_gen =    215, tg =  35.54 t/s, tg_3s =  35.89 t/s
+0.51.652.740 I slot print_timing: id  0 | task 305 | prompt eval time =   15396.88 ms /   827 tokens (   18.62 ms per token,    53.71 tokens per second)
+0.51.652.769 I slot print_timing: id  0 | task 305 |        eval time =    8273.59 ms /   300 tokens (   27.67 ms per token,    36.14 tokens per second)
+0.51.652.770 I slot print_timing: id  0 | task 305 |       total time =   23670.47 ms /  1127 tokens
+0.51.652.771 I slot print_timing: id  0 | task 305 |    graphs reused =          0
+0.51.652.772 I slot print_timing: id  0 | task 305 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.51.652.785 I slot      release: id  0 | task 305 | stop processing: n_tokens = 1126, truncated = 0
+0.51.812.008 I slot get_availabl: id  0 | task -1 | selected slot by LRU, n_tokens = 1126, t_last = 17195177279
+0.51.863.125 I slot launch_slot_: id  0 | task 609 | processing task, is_child = 0
+0.51.863.161 E srv    send_error: task id = 609, error: request (40828 tokens) exceeds the available context size (32768 tokens), try increasing it
+0.51.863.174 I slot      release: id  0 | task 609 | stop processing: n_tokens = 1126, truncated = 0
+0.51.863.252 W srv          stop: cancel task, id_task = 609
+0.52.010.815 I slot get_availabl: id  0 | task -1 | selected slot by LRU, n_tokens = 1126, t_last = 17195387668
+0.52.010.958 I slot launch_slot_: id  0 | task 612 | processing task, is_child = 0
+0.52.010.974 E srv    send_error: task id = 612, error: request (40828 tokens) exceeds the available context size (32768 tokens), try increasing it
+0.52.010.984 I slot      release: id  0 | task 612 | stop processing: n_tokens = 1126, truncated = 0
+0.52.010.996 W srv          stop: cancel task, id_task = 612
+0.52.075.297 I srv    operator(): operator(): cleaning up before exit...

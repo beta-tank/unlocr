@@ -6,8 +6,56 @@ fn mem_db() -> Connection {
     crate::db::mem_db()
 }
 
+#[test]
+fn incomplete_finish_persists_actual_plan_and_artifacts_without_rewriting_legacy_modes() {
+    let conn = mem_db();
+    let old = job("legacy", "old.md");
+    db::insert(&conn, &old).unwrap();
+    let mut current = job("current", "");
+    current.status = "running".into();
+    current.options.effective_config = Some(serde_json::json!({"processingMode":"auto"}));
+    db::insert(&conn, &current).unwrap();
+    let snapshot = serde_json::json!({"requestedProcessingMode":"auto","actualProcessingMode":"pages",
+        "completeness":"incomplete","completedPages":1,"expectedPages":11,"stopReason":"length",
+        "plan":{"windows":[{"source_pages":[5]}],"profile":"pinned_llama","verified":false}});
+    let metrics = JobMetrics {
+        effective_config: Some(snapshot.clone()),
+        page_count: Some(1),
+        artifacts: vec![types::Artifact {
+            kind: types::ArtifactKind::LayoutJson,
+            path: "doc.layout.json".into(),
+        }],
+        ..Default::default()
+    };
+    db::update_status(
+        &conn,
+        "current",
+        "incomplete",
+        "partial.md",
+        "length",
+        300,
+        &metrics,
+    )
+    .unwrap();
+    let all = db::list(&conn).unwrap();
+    let current = all.iter().find(|j| j.id == "current").unwrap();
+    assert_eq!(current.status, "incomplete");
+    assert_eq!(current.options.effective_config.as_ref(), Some(&snapshot));
+    assert_eq!(current.page_count, Some(1));
+    assert_eq!(current.artifacts[0].kind, types::ArtifactKind::LayoutJson);
+    assert!(all
+        .iter()
+        .find(|j| j.id == "legacy")
+        .unwrap()
+        .options
+        .effective_config
+        .is_none());
+}
+
 fn job(id: &str, out: &str) -> Job {
     Job {
+        artifacts: Vec::new(),
+        warnings: Vec::new(),
         id: id.into(),
         input_path: format!("/tmp/{id}.pdf"),
         options: JobOptions::from_opts("Q8_0", 4096, 144, "prompt", false),
@@ -43,6 +91,87 @@ fn job_insert_then_list_roundtrips() {
     assert_eq!(got[0].output_path, "/tmp/x.md");
     assert_eq!(got[0].created_at, 100);
     assert_eq!(got[0].updated_at, 200);
+}
+
+#[test]
+fn typed_artifacts_and_pdf_warnings_survive_database_reopen() {
+    use super::types::{Artifact, ArtifactKind};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("history.db");
+    let conn = Connection::open(&path).unwrap();
+    crate::db::init_conn(&conn).unwrap();
+    let j = job("pdf-run", "first.md");
+    db::insert(&conn, &j).unwrap();
+    let metrics = JobMetrics {
+        artifacts: vec![
+            Artifact {
+                kind: ArtifactKind::Primary,
+                path: "first.md".into(),
+            },
+            Artifact {
+                kind: ArtifactKind::Primary,
+                path: "second.md".into(),
+            },
+            Artifact {
+                kind: ArtifactKind::LayoutPdf,
+                path: "report.ocr.pdf".into(),
+            },
+        ],
+        warnings: vec!["Approximate font fallback".into()],
+        ..Default::default()
+    };
+    db::update_status(&conn, &j.id, "done", "first.md", "", 300, &metrics).unwrap();
+    drop(conn);
+    let conn = Connection::open(path).unwrap();
+    crate::db::init_conn(&conn).unwrap();
+    let jobs = db::list(&conn).unwrap();
+    assert_eq!(jobs[0].artifacts.len(), 3);
+    assert_eq!(jobs[0].artifacts[2].kind, ArtifactKind::LayoutPdf);
+    assert_eq!(jobs[0].warnings, metrics.warnings);
+    assert_eq!(jobs[0].status, "done");
+    assert_eq!(
+        db::output_paths(&conn).unwrap(),
+        vec!["first.md", "second.md"]
+    );
+    let wire = serde_json::to_value(&jobs[0]).unwrap();
+    assert_eq!(wire["artifacts"][2]["kind"], "layout_pdf");
+}
+
+#[test]
+fn effective_snapshot_survives_finish_failure_and_restart_reconciliation() {
+    let conn = mem_db();
+    let snapshot = serde_json::json!({
+        "mode": "remote", "baseUrl": "https://actual.example/v1", "model": "served-alias",
+        "quant": null, "visionMode": null, "processingMode": "pages",
+        "repetitionProfile": "default", "resultFormat": "text", "maxTokens": 1234,
+        "repeatPenalty": null, "dryMultiplier": null
+    });
+    for status in ["done", "failed", "interrupted"] {
+        let mut j = job(status, "");
+        j.status = "running".into();
+        j.options = j.options.with_effective_config(snapshot.clone());
+        db::insert(&conn, &j).unwrap();
+        if status == "interrupted" {
+            db::reconcile_interrupted(&conn, 300).unwrap();
+        } else {
+            db::update_status(&conn, status, status, "", "", 300, &JobMetrics::default()).unwrap();
+        }
+        let jobs = db::list(&conn).unwrap();
+        let stored = jobs.iter().find(|j| j.id == status).unwrap();
+        assert_eq!(stored.options.effective_config.as_ref(), Some(&snapshot));
+        let wire = serde_json::to_value(stored).unwrap();
+        assert_eq!(wire["options"]["effectiveConfig"], snapshot);
+    }
+    let old = job("old", "");
+    db::insert(&conn, &old).unwrap();
+    assert!(db::list(&conn)
+        .unwrap()
+        .iter()
+        .find(|j| j.id == "old")
+        .unwrap()
+        .options
+        .effective_config
+        .is_none());
 }
 
 /// INSERT OR REPLACE: a second write with the same id updates, never duplicates.
@@ -101,6 +230,7 @@ fn job_update_status_records_metrics() {
         duration_ms: Some(4200),
         backend: "local".into(),
         output_mode: "pages".into(),
+        ..Default::default()
     };
     db::update_status(&conn, "m", "done", "/tmp/m.md", "", 300, &metrics).unwrap();
     let got = db::list(&conn).unwrap();
@@ -207,6 +337,8 @@ fn over_500_jobs_all_survive() {
     let conn = mem_db();
     for i in 0..501u64 {
         let j = Job {
+            artifacts: Vec::new(),
+            warnings: Vec::new(),
             id: format!("{i}-x"),
             input_path: format!("/tmp/{i}.pdf"),
             options: JobOptions::from_opts("Q8_0", 4096, 144, "p", false),

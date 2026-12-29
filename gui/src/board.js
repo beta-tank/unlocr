@@ -56,6 +56,7 @@ export function makeBoard() {
    *  every record lands in some column. */
   function columnKey(status) {
     const s = (status || "").toLowerCase();
+    if (s === "incomplete") return "failed";
     return columns[s] ? s : "queued";
   }
 

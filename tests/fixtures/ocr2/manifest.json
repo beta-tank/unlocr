@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "input_kind": "synthetic-generated-images",
+  "description": "Three physical pages: paragraph/table continuation, mixed orientation, truly blank final page.",
+  "source_document": "synthetic-range",
+  "source_first": 5,
+  "expected_pages": 3,
+  "pages": [
+    {
+      "file": "page_01.png",
+      "request_index": 0,
+      "source_page": 5,
+      "width": 640,
+      "height": 900,
+      "orientation": "portrait",
+      "blank": false,
+      "lines": [
+        "SOURCE PAGE A - PORTRAIT",
+        "TABLE 1 CONTINUES ON THE NEXT PAGE.",
+        "THE SHARED PARAGRAPH STARTS ON THIS",
+        "PHYSICAL PAGE AND"
+      ],
+      "table": [
+        [
+          "ITEM",
+          "VALUE"
+        ],
+        [
+          "ALPHA",
+          "11"
+        ],
+        [
+          "BETA",
+          "22"
+        ]
+      ],
+      "sha256": "58586587ebdbf85e42d482c350be4d6fdf21f563eea9948cf4ea45274bd504da",
+      "bytes": 2860
+    },
+    {
+      "file": "page_02.png",
+      "request_index": 1,
+      "source_page": 6,
+      "width": 900,
+      "height": 640,
+      "orientation": "landscape",
+      "blank": false,
+      "lines": [
+        "SOURCE PAGE B - LANDSCAPE",
+        "CONTINUES ON THIS NEXT PHYSICAL PAGE.",
+        "THIS SENTENCE COMPLETES THE PARAGRAPH.",
+        "TABLE 1 CONTINUED."
+      ],
+      "table": [
+        [
+          "ITEM",
+          "VALUE"
+        ],
+        [
+          "GAMMA",
+          "33"
+        ],
+        [
+          "DELTA",
+          "44"
+        ]
+      ],
+      "sha256": "594e57e3a787848eb6c646581654add950c56861477af017a53afc6a4592fbd2",
+      "bytes": 2694
+    },
+    {
+      "file": "page_03.png",
+      "request_index": 2,
+      "source_page": 7,
+      "width": 640,
+      "height": 900,
+      "orientation": "portrait",
+      "blank": true,
+      "lines": [],
+      "table": [],
+      "sha256": "31815b4aab070f8bffe39dce677cb28419eaf2b5ba34368629f660009f5b29ef",
+      "bytes": 1658
+    }
+  ]
+}

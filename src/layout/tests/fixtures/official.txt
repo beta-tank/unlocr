@@ -1,0 +1,11 @@
+<PAGE><BLOCK>title<LEVEL1>[40,30,960,90]<FORK>Исследование OCR
+<BLOCK>cross_text[40,110,470,420]<FORK>Левая колонка: начало.
+<MERGE><BLOCK>text[530,110,960,420]<FORK>Правая колонка: продолжение.
+<BLOCK>cross_table[40,440,960,700]<FORK><table><tr><th colspan="2">Результаты</th></tr><tr><td rowspan="2">А</td><td>1</td></tr><tr><td>2</td></tr></table>
+<BLOCK>image[40,720,450,900]<FORK>[image]
+<BLOCK>image_caption[40,910,450,950]<FORK>Рисунок 1. Схема
+<BLOCK>equation[530,720,960,850]<FORK>\[E = mc^2\]
+<BLOCK>footer[40,960,960,1000]<FORK>Конфиденциально
+<PAGE><PAGE><BLOCK>append_text[40,40,960,160]<FORK>Продолжение на третьей странице.
+<BLOCK>append_table[40,200,960,600]<FORK><table><tr><th colspan="2">Результаты</th></tr><tr><td>Б</td><td>3</td></tr></table>
+<BLOCK>page_number[480,960,520,1000]<FORK>3

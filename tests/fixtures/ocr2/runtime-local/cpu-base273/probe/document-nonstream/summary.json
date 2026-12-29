@@ -1,0 +1,52 @@
+{
+  "finish_reason": "stop",
+  "done": null,
+  "usage": {
+    "completion_tokens": 300,
+    "prompt_tokens": 827,
+    "total_tokens": 1127,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    }
+  },
+  "server_timings": {
+    "cache_n": 0,
+    "prompt_n": 827,
+    "prompt_ms": 19527.237,
+    "prompt_per_token_ms": 23.612136638452238,
+    "prompt_per_second": 42.351101694520324,
+    "predicted_n": 300,
+    "predicted_ms": 8356.924,
+    "predicted_per_token_ms": 27.94957859531773,
+    "predicted_per_second": 35.7787147519829
+  },
+  "events": 1,
+  "ttft_seconds": null,
+  "nonstream_content_available_seconds": 27.986828996999975,
+  "expected_pages": 3,
+  "page_markers": 3,
+  "page_segments": [
+    "<BLOCK>text[50, 42, 504, 65]<FORK>SOURCE PAGE A - PORTRAIT\n<BLOCK>text[50, 69, 711, 93]<FORK>TABLE 1 CONTINUES ON THE NEXT PAGE.\n<BLOCK>text[50, 97, 711, 120]<FORK>THE SHARED PARAGRAPH STARTS ON THIS\n<MERGE>\n<BLOCK>text[50, 123, 375, 146]<FORK>PHYSICAL PAGE AND\n<BLOCK>table[55, 264, 684, 414]<FORK><table><tr><td>ITEM</td><td>VALUE</td></tr><tr><td>ALPHA</td><td>11</td></tr><tr><td>BETA</td><td>22</td></tr></table>\n",
+    "<BLOCK>text[33, 62, 374, 94]<FORK>SOURCE PAGE B - LANDSCAPE\n<BLOCK>text[33, 98, 532, 132]<FORK>CONTINUES ON THIS NEXT PHYSICAL PAGE.\n<BLOCK>text[33, 136, 545, 169]<FORK>THIS SENTENCE COMPLETES THE PARAGRAPH.\n<BLOCK>text[34, 173, 277, 205]<FORK>TABLE 1 CONTINUED.\n<BLOCK>table[38, 374, 487, 585]<FORK><table><tr><td>ITEM</td><td>VALUE</td></tr><tr><td>GAMMA</td><td>33</td></tr><tr><td>DELTA</td><td>44</td></tr></table>\n",
+    "<｜end▁of▁sentence｜>"
+  ],
+  "preamble": "",
+  "structural_marker_counts": {
+    "<PAGE>": 3,
+    "<BLOCK>": 10,
+    "<FORK>": 10,
+    "<MERGE>": 1,
+    "<LEVEL0>": 0,
+    "<LEVEL1>": 0,
+    "<LEVEL2>": 0,
+    "<LEVEL3>": 0,
+    "<LEVEL4>": 0
+  },
+  "all_level_markers": [],
+  "errors": [],
+  "transport_and_page_count_ok": true,
+  "semantic_order_and_continuations": "requires_manual_review",
+  "structural_preservation": "observed markers only; absence is not proof of suppression",
+  "elapsed_seconds": 27.986828996999975,
+  "completion_tokens_per_wall_second": 10.719328010763858
+}

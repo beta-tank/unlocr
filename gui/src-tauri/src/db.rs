@@ -30,11 +30,11 @@ use rusqlite::Connection;
 /// `init()` wins; later calls are no-ops.
 static DB: OnceLock<Mutex<Connection>> = OnceLock::new();
 
-/// Authoritative schema: three tables + their indexes. Idempotent
+/// Baseline v5 schema: three tables + their indexes. Idempotent
 /// (`IF NOT EXISTS`), so re-running on an existing DB is a no-op. `PRAGMA
 /// user_version` and the connection-mode PRAGMAs are applied separately (see
 /// `init_conn` / `open_and_configure`) so the same schema text drives both the
-/// file DB and in-memory test DBs.
+/// file DB and in-memory test DBs. Later migrations run for fresh DBs too.
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS jobs (
     id           TEXT    PRIMARY KEY,
@@ -123,7 +123,7 @@ pub(crate) fn db_path() -> Result<PathBuf, String> {
 
 /// Apply the schema + connection PRAGMAs to an already-open connection. Shared by
 /// the file connection (`open_and_configure`) and in-memory test connections.
-/// `user_version` pins the schema at 4; bump + migrate here when the schema grows.
+/// `user_version` pins the schema at 7; bump + migrate here when the schema grows.
 ///
 /// Version-gated branches, not a `v < 5` catch-all: `SCHEMA_SQL`'s `CREATE TABLE`
 /// already has the full v5 shape, so a fresh DB (`v == 0`) must NOT also run any
@@ -131,7 +131,8 @@ pub(crate) fn db_path() -> Result<PathBuf, String> {
 /// Upgrades run only the ALTERs their starting version is missing: a v1 DB runs
 /// v1->v2, v2->v3, v3->v4, v4->v5; a v3 DB runs v3->v4 and v4->v5; a v4 DB runs
 /// only v4->v5 (jobs metadata columns). `ALTER TABLE ADD COLUMN` never rewrites
-/// existing column data, so every pre-migration field survives untouched.
+/// existing column data. The subsequent v6 migration upgrades profiles and adds
+/// the effective-run history snapshot, for both fresh and existing databases.
 pub(crate) fn init_conn(conn: &Connection) -> Result<(), String> {
     conn.pragma_update(None, "foreign_keys", true)
         .map_err(|e| format!("could not enable foreign_keys: {e}"))?;
@@ -204,6 +205,31 @@ pub(crate) fn init_conn(conn: &Connection) -> Result<(), String> {
         tx.commit()
             .map_err(|e| format!("could not commit schema migration: {e}"))?;
     }
+    // v6: the profile JSON carries its own model/configuration versions. Keep
+    // schema additions, legacy conversion, and user_version in one transaction.
+    if v <= 5 {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(
+            "ALTER TABLE settings ADD COLUMN configuration_json TEXT NOT NULL DEFAULT '{\"configurationVersion\":0}';
+             ALTER TABLE jobs ADD COLUMN effective_config TEXT;",
+        ).map_err(|e| format!("could not migrate configuration to v6: {e}"))?;
+        crate::settings::migrate_profiles(&tx)?;
+        tx.pragma_update(None, "user_version", 6u32)
+            .map_err(|e| e.to_string())?;
+        tx.commit()
+            .map_err(|e| format!("could not commit configuration migration: {e}"))?;
+    }
+    if v <= 6 {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(
+            "ALTER TABLE jobs ADD COLUMN artifacts_json TEXT NOT NULL DEFAULT '[]';
+            ALTER TABLE jobs ADD COLUMN warnings_json TEXT NOT NULL DEFAULT '[]';",
+        )
+        .map_err(|e| format!("could not migrate artifacts to v7: {e}"))?;
+        tx.pragma_update(None, "user_version", 7u32)
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -263,6 +289,27 @@ pub(crate) fn mem_db() -> rusqlite::Connection {
 mod tests {
     use super::*;
 
+    #[test]
+    fn artifact_migration_is_transactional_and_retriable() {
+        let conn = mem_db();
+        conn.execute_batch("ALTER TABLE jobs DROP COLUMN artifacts_json; PRAGMA user_version = 6;")
+            .unwrap();
+        // Fail the second ALTER, after the first one would otherwise commit.
+        assert!(init_conn(&conn).is_err());
+        assert!(conn.prepare("SELECT artifacts_json FROM jobs").is_err());
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 6);
+        conn.execute_batch("ALTER TABLE jobs DROP COLUMN warnings_json;")
+            .unwrap();
+        init_conn(&conn).unwrap();
+        init_conn(&conn).unwrap();
+        assert!(conn
+            .prepare("SELECT artifacts_json, warnings_json FROM jobs")
+            .is_ok());
+    }
+
     /// The pre-v5 `jobs` table shape (12 columns, no per-run metadata). Real v1..v4
     /// DBs carry this, so the migration tests must pre-create it before `init_conn`
     /// runs its v4->v5 `ALTER TABLE jobs` (SCHEMA_SQL's `CREATE TABLE IF NOT EXISTS`
@@ -285,16 +332,16 @@ mod tests {
         );
     "#;
 
-    /// A fresh in-memory DB reports `user_version = 5` after `init_conn`, the
+    /// A fresh in-memory DB reports `user_version = 7` after `init_conn`, the
     /// schema-version hook that replaces the old per-JSON `version` envelope.
     #[test]
-    fn schema_sets_user_version_to_5() {
+    fn schema_sets_user_version_to_7() {
         let conn = Connection::open_in_memory().unwrap();
         init_conn(&conn).unwrap();
         let v: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(v, 5);
+        assert_eq!(v, 7);
     }
 
     /// `init_conn` is idempotent: running it twice on the same DB does not error
@@ -327,7 +374,7 @@ mod tests {
         let v: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(v, 5);
+        assert_eq!(v, 7);
     }
 
     /// A pre-migration v2 DB (the 23-column `settings` shape, before
@@ -382,7 +429,7 @@ mod tests {
         let v: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(v, 5);
+        assert_eq!(v, 7);
 
         let cols: Vec<String> = {
             let mut stmt = conn.prepare("PRAGMA table_info(settings)").unwrap();
@@ -448,7 +495,7 @@ mod tests {
         let v: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(v, 5);
+        assert_eq!(v, 7);
 
         let cols: Vec<String> = {
             let mut stmt = conn.prepare("PRAGMA table_info(settings)").unwrap();
@@ -507,7 +554,7 @@ mod tests {
         assert_eq!(mode, "remote");
         assert_eq!(url, "http://gpu:8000");
         assert_eq!(quant, "Q4_K_M");
-        assert_eq!(preset, "llamacpp");
+        assert_eq!(preset, "custom");
         assert_eq!(keep_images, 0);
         assert_eq!(pages_mode, "all");
     }
@@ -566,7 +613,7 @@ mod tests {
         let v: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(v, 5);
+        assert_eq!(v, 7);
 
         let cols: Vec<String> = {
             let mut stmt = conn.prepare("PRAGMA table_info(settings)").unwrap();
@@ -611,7 +658,7 @@ mod tests {
         let v: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(v, 5);
+        assert_eq!(v, 7);
 
         let cols: Vec<String> = {
             let mut stmt = conn.prepare("PRAGMA table_info(jobs)").unwrap();

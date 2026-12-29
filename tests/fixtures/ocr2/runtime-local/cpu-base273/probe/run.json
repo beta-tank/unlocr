@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "evidence_kind": "live-http-probe-unverified-backend",
+  "privacy_note": "Public summary: host/user inventory omitted. Per-exchange summaries and exact request/response files remain separate and unchanged.",
+  "date_utc": "2026-11-15",
+  "profile": "pinned-llama",
+  "model": "ocr2-local",
+  "platform": "Linux x86_64 container",
+  "python": "3.13.5",
+  "zlib": "1.3.1",
+  "probe_at_capture": {
+    "name": "ocr2_probe.py",
+    "bytes": 46033,
+    "sha256": "bf0f37c02e3fe362a8108c455529b10a907ee7da820dce57e4c09a6f71e882b3"
+  },
+  "operator_provenance_file": "../provenance.json",
+  "source_pages": [5, 6, 7],
+  "expected_pages": 3,
+  "context_size_operator_claim": 32768,
+  "vision": "server",
+  "llama_token_policy": "preserved",
+  "result_files": {
+    "document-nonstream": "document-nonstream/summary.json",
+    "document-stream": "document-stream/summary.json",
+    "context-overflow-nonstream": "context-overflow-nonstream/summary.json",
+    "context-overflow-stream": "context-overflow-stream/summary.json"
+  },
+  "template_observations": {
+    "page_markers": 3,
+    "expected_pages": 3,
+    "media_pairs": 3,
+    "adjacent_duplicate_page": false,
+    "exact_prefix_then_instruction": true,
+    "note": "text template only; /tokenize does not account for expanded vision embeddings"
+  },
+  "overflow": {"words": 40000, "max_tokens": 32},
+  "stream_nonstream_comparison": {
+    "document": {
+      "assembled_output_equal": true,
+      "nonstream_sha256": "9cbe2fe65011818591817e4ea22d1be537561881cd7623530f7782f0f7a191c9",
+      "stream_sha256": "9cbe2fe65011818591817e4ea22d1be537561881cd7623530f7782f0f7a191c9"
+    }
+  },
+  "stage0_acceptance": "manual protocol/identity/semantic review still required"
+}
