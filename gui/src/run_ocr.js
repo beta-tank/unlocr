@@ -6,6 +6,7 @@ import { parentDirOf, splitPath } from "./paths.js";
 import { showToast, removeToast, addNotification } from "./toasts.js";
 import { ensurePasswordFor } from "./pdf_password.js";
 import { renderOcrArtifacts } from "./ocr_artifacts.js";
+import { describePlan } from "./document_progress.js";
 
 // EH-0013 bite 2: i18n hook. Named `tr` -- `t` is the Tauri handle in runOcrOnPath.
 const tr = (window.unlocrI18n && window.unlocrI18n.t) || ((k) => k);
@@ -27,6 +28,15 @@ const tr = (window.unlocrI18n && window.unlocrI18n.t) || ((k) => k);
  *  listener is wired once in main.js). This path only drives the transcript UI,
  *  the review pane, and the toast/bell notifications. */
 export async function runOcrOnPath(path, ui, mdPane, unlistensRef, outOverride) {
+  return runOcrInput(path, null, ui, mdPane, unlistensRef, outOverride);
+}
+
+/** Explicit assembly action only; ordinary queued/imported paths stay separate. */
+export async function runOcrOnImages(images, ui, mdPane, unlistensRef, outOverride) {
+  return runOcrInput(images[0], [...images], ui, mdPane, unlistensRef, outOverride);
+}
+
+async function runOcrInput(path, imageDocument, ui, mdPane, unlistensRef, outOverride) {
   let t;
   try {
     t = requireTauri();
@@ -37,6 +47,7 @@ export async function runOcrOnPath(path, ui, mdPane, unlistensRef, outOverride) 
 
   if (ui) {
     ui.reset();
+    ui.setPlan?.("");
     ui.setRunning(true);
     ui.showProgress(true);
     ui.setStatus(tr("run.starting"));
@@ -64,9 +75,8 @@ export async function runOcrOnPath(path, ui, mdPane, unlistensRef, outOverride) 
   // Capture options ONCE before the run so the failure path records exactly what
   // the run used. The option controls are not disabled during a run, so re-reading
   // the DOM in the catch could record options the user changed mid-run.
-  const opts = readRunOptions();
-
   try {
+    const opts = readRunOptions();
     // out_dir = the chosen output folder, else the input's parent dir so run_ocr
     // writes {stem}.md next to the source (mirrors the CLI default of
     // output-beside-input) and returns the written path. inputs is a Vec for
@@ -94,7 +104,8 @@ export async function runOcrOnPath(path, ui, mdPane, unlistensRef, outOverride) 
     // Encrypted PDF: resolve a password before the run (session cache -> bulk file ->
     // interactive prompt). Cancel skips this file without failing the batch. Non-PDF
     // / unencrypted inputs resolve to no password with no dialog.
-    const { password, cancelled } = await ensurePasswordFor(t, path);
+    const { password, cancelled } = imageDocument
+      ? { password: null, cancelled: false } : await ensurePasswordFor(t, path);
     if (cancelled) {
       if (ui) {
         ui.setRunning(false);
@@ -113,13 +124,18 @@ export async function runOcrOnPath(path, ui, mdPane, unlistensRef, outOverride) 
     // quant is fixed at load time (the model is already held warm); run_ocr only
     // takes the per-run options below.
     const res = await t.core.invoke("run_ocr", {
-      inputs: [path],
+      inputs: imageDocument ? [] : [path],
+      imageDocument,
       outDir,
       outFile,
       // 0 or 1 resolved candidate (already validated here via check_pdf_password;
       // select_password re-probes it, a cheap no-op for an already-known-good pw).
       passwords: password ? [password] : [],
       maxTokens: opts.maxTokens,
+      processingMode: opts.processingMode,
+      pagesPerRequest: opts.pagesPerRequest,
+      maxOutputTokens: opts.maxOutputTokens,
+      saveDocument: opts.saveDocument,
       dpi: opts.dpi,
       prompt: opts.prompt,
       keepImages: opts.keepImages,
@@ -147,7 +163,8 @@ export async function runOcrOnPath(path, ui, mdPane, unlistensRef, outOverride) 
     // event (its listener is attached before invoke); the review pane is filled
     // here. In pages mode there is no single combined file on disk, so preview the
     // in-memory combined text (Save/Export stay disabled — see markdown_pane).
-    renderOcrArtifacts(artifactPanel, res?.artifacts, res?.warnings, path);
+    renderOcrArtifacts(artifactPanel, res?.artifacts, res?.warnings, path, res?.effectiveConfig);
+    if (res?.effectiveConfig?.plan) ui?.setPlan?.(describePlan(res.effectiveConfig.plan));
     const diagnosticsSummary = res?.warnings?.length
       ? tr("run.diagnosticsNotification", { count: res.warnings.length }) : "";
     const isPages = opts.outputMode === "pages";
@@ -174,13 +191,20 @@ export async function runOcrOnPath(path, ui, mdPane, unlistensRef, outOverride) 
         resolvedMd = "";
         readError = String(readErr);
       }
+    } else {
+      resolvedMd = res?.combined || "";
     }
 
     // Only declare success once the result is actually in hand: gate the "done" UI
     // on the read outcome so a read failure does not flash "done" then "failed".
+    const incomplete = res?.effectiveConfig?.completeness === "incomplete" || res?.effectiveConfig?.completeness === "failed";
+    const incompleteStatus = tr("run.incompleteStatus", {
+      completed: res?.effectiveConfig?.completedPages ?? 0, total: res?.effectiveConfig?.expectedPages ?? "?",
+      reason: res?.effectiveConfig?.stopReason || "unknown",
+    });
     if (ui && !readError) {
       ui.setRunning(false);
-      ui.setStatus(tr("run.doneStatus"));
+      ui.setStatus(incomplete ? incompleteStatus : tr("run.doneStatus"));
     }
 
     if (resolvedMd) {
@@ -212,6 +236,11 @@ export async function runOcrOnPath(path, ui, mdPane, unlistensRef, outOverride) 
     // a persisted bell notification. mdPath is the written file path ("" for an
     // in-memory run).
     const stem = (splitPath(path) || {}).name || path;
+    if (incomplete) {
+      showToast("run:" + path, { kind: "info", title: tr("run.incompleteTitle", { stem }), meta: incompleteStatus });
+      addNotification("info", tr("run.incompleteTitle", { stem }), incompleteStatus);
+      return res.stopped ? "stopped" : false;
+    }
     showToast("run:" + path, {
       kind: "done",
       title: tr("run.ocrComplete", { stem }),

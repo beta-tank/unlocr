@@ -2,12 +2,15 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+pub(crate) mod framing;
 mod parser;
 pub use parser::parse_layout;
 mod convert;
 pub use convert::{
     format_layout_document, format_layout_document_with_progress, write_layout_text_output,
 };
+mod logical;
+pub use logical::{format_logical_document, LogicalExport, LogicalSourceSpan};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

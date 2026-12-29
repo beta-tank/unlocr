@@ -1,4 +1,6 @@
 import { requireTauri } from "./tauri.js";
+import { incompleteRetryRange } from "./document_progress.js";
+import { applyPageSelectionVisibility, renderEffectiveSummary, setVal } from "./options.js";
 const tr = (window.unlocrI18n && window.unlocrI18n.t) || ((k) => k);
 const resultState = new WeakMap();
 window.unlocrI18n?.onLocaleChange?.(() => {
@@ -9,14 +11,14 @@ window.unlocrI18n?.onLocaleChange?.(() => {
 });
 
 /** Shared, bounded results UI. PDFs only open through backend authorization. */
-export function renderOcrArtifacts(container, artifacts = [], warnings = [], source = "") {
+export function renderOcrArtifacts(container, artifacts = [], warnings = [], source = "", config = null) {
   if (!container) return;
-  resultState.set(container, [artifacts, warnings, source]);
+  resultState.set(container, [artifacts, warnings, source, config]);
   container.replaceChildren();
   container.classList.add("ocr-artifacts");
   container.setAttribute("role", "region");
   container.setAttribute("aria-label", tr("run.resultsTitle"));
-  container.hidden = !artifacts.some((a) => a.kind === "layout_pdf") && !warnings.length;
+  container.hidden = !artifacts.some((a) => a.kind !== "primary") && !warnings.length;
   if (container.hidden) return;
   const heading = document.createElement("h2");
   heading.className = "ocr-artifacts__title";
@@ -36,11 +38,15 @@ export function renderOcrArtifacts(container, artifacts = [], warnings = [], sou
   errorNote.className = "ocr-artifacts__error";
   errorNote.setAttribute("role", "status");
   errorNote.hidden = true;
-  for (const artifact of artifacts.filter((a) => a.kind === "layout_pdf")) {
+  for (const artifact of artifacts.filter((a) => a.kind !== "primary" && a.kind !== "resource")) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "model-btn model-btn--ghost";
-    button.textContent = tr("run.openLayoutPdf");
+    button.textContent = tr(({ layout_pdf: "run.openLayoutPdf", layout_json: "run.openLayoutJson",
+      raw_response: "run.openRawResponse", manifest: "run.openManifest" })[artifact.kind] || "run.openArtifact");
+    if (artifact.kind === "raw_response" && /\.raw\.txt$/i.test(artifact.path)) {
+      button.textContent = tr("run.openWindowRaw", { name: artifact.path.split(/[/\\]/).pop() });
+    }
     button.title = artifact.path;
     button.addEventListener("click", async (event) => {
       event.stopPropagation();
@@ -53,6 +59,48 @@ export function renderOcrArtifacts(container, artifacts = [], warnings = [], sou
       } finally { button.disabled = false; }
     });
     actions.appendChild(button);
+    if (artifact.kind === "layout_json") {
+      const reexport = document.createElement("button");
+      reexport.type = "button";
+      reexport.className = "model-btn model-btn--ghost";
+      reexport.textContent = tr("run.reexportDocument");
+      reexport.addEventListener("click", (event) => {
+        event.stopPropagation();
+        document.getElementById("runInfoDialog")?.close();
+        document.querySelector('[data-route="pdf-export"]')?.click();
+        document.dispatchEvent(new CustomEvent("unlocr:export-document", { detail: { path: artifact.path } }));
+      });
+      actions.appendChild(reexport);
+    }
+  }
+  const retry = incompleteRetryRange(config);
+  if (retry && source) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "model-btn model-btn--ghost";
+    button.textContent = tr("run.retryWindow", retry);
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      setVal("pdfPath", source);
+      document.getElementById("pdfPath")?.dispatchEvent(new Event("input", { bubbles: true }));
+      setVal("optPagesMode", "range");
+      setVal("optPageFrom", retry.first);
+      setVal("optPageTo", retry.last);
+      setVal("optProcessingMode", retry.mode);
+      setVal("optPagesPerRequest", retry.mode === "pages" ? "" : retry.last - retry.first + 1);
+      applyPageSelectionVisibility();
+      renderEffectiveSummary();
+      document.getElementById("runInfoDialog")?.close();
+      document.querySelector('[data-route="workspace"]')?.click();
+      errorNote.textContent = tr("run.retryWindowHint");
+      errorNote.hidden = false;
+    });
+    actions.appendChild(button);
+  }
+  if (artifacts.some((a) => a.kind === "layout_json")) {
+    const note = document.createElement("p");
+    note.textContent = tr("run.savedDocumentHint");
+    container.appendChild(note);
   }
   container.appendChild(errorNote);
   if (!warnings.length) return;

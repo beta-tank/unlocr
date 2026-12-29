@@ -1,4 +1,8 @@
-use super::{ocr_via, ocr_via_stream, ImageOcr, OcrResult, HEALTH_TIMEOUT};
+use super::{
+    ocr_via, ocr_via_stream, BackendCapabilities, BackendKind, BackendProvenance,
+    DocumentOcrResult, ImageOcr, LocalStartup, ManagedEngineIdentity, OcrRequest, OcrResult,
+    ProtocolProfile, HEALTH_TIMEOUT,
+};
 use crate::Res;
 use std::ffi::OsString;
 use std::io::Read;
@@ -15,6 +19,8 @@ pub struct Server {
     stderr_log: tempfile::NamedTempFile,
     /// The port on which the server is running.
     pub port: u16,
+    image_max_tokens: Option<u32>,
+    provenance: Box<BackendProvenance>,
     #[cfg(windows)]
     #[allow(dead_code)]
     job_handle: Option<win_job::JobHandle>,
@@ -158,6 +164,9 @@ impl Server {
         image_max_tokens: Option<u32>,
         chat_template: Option<&str>,
     ) -> Res<Server> {
+        // Hash the selected files once per load, never per request/document. A
+        // custom filename/quant does not establish a known repository revision.
+        let provenance = local_provenance(bin, model, mmproj, image_max_tokens, chat_template);
         let max_attempts = if port == 0 { 5 } else { 1 };
         let mut last_err = None;
 
@@ -217,6 +226,8 @@ impl Server {
                         child,
                         stderr_log,
                         port: current_port,
+                        image_max_tokens,
+                        provenance: Box::new(provenance),
                         #[cfg(windows)]
                         job_handle,
                     });
@@ -294,6 +305,54 @@ impl Server {
     }
 }
 
+fn local_provenance(
+    bin: &Path,
+    model: &Path,
+    mmproj: &Path,
+    image_max_tokens: Option<u32>,
+    chat_template: Option<&str>,
+) -> BackendProvenance {
+    let managed_engine = managed_engine_identity(bin);
+    BackendProvenance {
+        kind: BackendKind::Local,
+        configured_model: model.file_name().map(|s| s.to_string_lossy().into_owned()),
+        model_sha256: crate::model::file_sha256(model).ok(),
+        projector_sha256: crate::model::file_sha256(mmproj).ok(),
+        engine_sha256: crate::model::file_sha256(bin).ok(),
+        engine_library: managed_engine.as_ref().map(|_| "llama.cpp".into()),
+        engine_revision: managed_engine.as_ref().map(|m| m.llama_revision.clone()),
+        managed_engine,
+        local_startup: Some(LocalStartup {
+            image_max_tokens,
+            chat_template: chat_template.map(str::to_owned),
+            context_size: super::LOCAL_CONTEXT_SIZE as u32,
+            parallel_sequences: 1,
+            context_shift: false,
+            special: true,
+            jinja: true,
+        }),
+        ..Default::default()
+    }
+}
+
+/// Reuse the managed resolver's archive/executable verification. Neither a path
+/// resembling the cache nor a mutable manifest alone can establish build identity.
+fn managed_engine_identity(bin: &Path) -> Option<ManagedEngineIdentity> {
+    let canonical = bin.canonicalize().ok()?;
+    let tools = canonical
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n == "tools"))?;
+    let verified = crate::tools::find_cached_tool(tools.parent()?, "llama-server")?;
+    if verified.canonicalize().ok()? != canonical {
+        return None;
+    }
+    let payload = canonical
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n == "payload"))?;
+    // Only these already-verified identity fields are retained; never archive URL.
+    serde_json::from_slice(&std::fs::read(payload.parent()?.join("manifest.json")).ok()?).ok()
+}
+
 /// Build the llama-server argument vector (everything after the binary path).
 /// Split out so the optional-flag wiring (`--image-max-tokens`, `--chat-template`)
 /// is unit-testable without spawning a process. Returns `OsString`s so model /
@@ -318,6 +377,12 @@ pub(crate) fn server_args(
         // Avoid allocating the model's potentially huge training context.
         "-c".into(),
         super::LOCAL_CONTEXT_SIZE.to_string().into(),
+        // b11913 tools/server/README.md documents this flag. Ordinary context
+        // shifting cannot preserve this patch's page-aware token history.
+        "--no-context-shift".into(),
+        // b11913 accept_special_token reads this startup setting. Preserve all
+        // structural tokens, not only printable PAGE (no SGLang-only body flag).
+        "--special".into(),
         "--jinja".into(),
         "--host".into(),
         "127.0.0.1".into(),
@@ -338,6 +403,67 @@ pub(crate) fn server_args(
 }
 
 impl ImageOcr for Server {
+    fn document_provenance(&self) -> BackendProvenance {
+        self.provenance.as_ref().clone()
+    }
+
+    fn document_generation_parameters(
+        &self,
+        request: &OcrRequest,
+    ) -> Res<Option<serde_json::Value>> {
+        super::document::generation_parameters(
+            ProtocolProfile::PinnedLlama,
+            &request.generation,
+            request.pages.len(),
+            None,
+        )
+        .map(Some)
+    }
+
+    fn capabilities(&self) -> BackendCapabilities {
+        BackendCapabilities {
+            pinned_image_max_tokens: self.image_max_tokens,
+            ..ProtocolProfile::PinnedLlama.capabilities()
+        }
+    }
+
+    fn document_payload_bytes(&self, request: &OcrRequest, streaming: bool) -> Res<usize> {
+        super::document::json_bytes(&super::document::build_payload(
+            ProtocolProfile::PinnedLlama,
+            None,
+            request,
+            streaming,
+            None,
+        )?)
+    }
+
+    fn ocr_document(&self, request: &OcrRequest) -> Res<DocumentOcrResult> {
+        super::transport::DocumentClient {
+            base_url: &format!("http://127.0.0.1:{}", self.port),
+            api_key: None,
+            model: None,
+            profile: ProtocolProfile::PinnedLlama,
+            sglang: None,
+        }
+        .run(request, false, &mut |_| true, &|| false)
+    }
+
+    fn ocr_document_stream(
+        &self,
+        request: &OcrRequest,
+        on_token: &mut dyn FnMut(&str) -> bool,
+        should_cancel: &dyn Fn() -> bool,
+    ) -> Res<DocumentOcrResult> {
+        super::transport::DocumentClient {
+            base_url: &format!("http://127.0.0.1:{}", self.port),
+            api_key: None,
+            model: None,
+            profile: ProtocolProfile::PinnedLlama,
+            sglang: None,
+        }
+        .run(request, true, on_token, should_cancel)
+    }
+
     fn ocr_image(
         &self,
         prompt: &str,
@@ -423,6 +549,8 @@ impl Server {
             child,
             stderr_log: tempfile::NamedTempFile::new()?,
             port,
+            image_max_tokens: None,
+            provenance: Box::default(),
             #[cfg(windows)]
             job_handle: None,
         })
@@ -441,5 +569,73 @@ impl Drop for Server {
         // if SIGINT orphaning starts to bite.
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod provenance_tests {
+    use super::*;
+
+    #[test]
+    fn custom_model_and_external_engine_use_measured_hashes_not_filename_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = dir.path().join("Unlimited-OCR-2-Q8_0.gguf");
+        let projector = dir.path().join("mmproj.gguf");
+        let engine = dir.path().join("llama-server");
+        for (path, bytes) in [
+            (&model, b"custom weights".as_slice()),
+            (&projector, b"custom projector"),
+            (&engine, b"external executable"),
+        ] {
+            std::fs::write(path, bytes).unwrap();
+        }
+        let provenance = local_provenance(
+            &engine,
+            &model,
+            &projector,
+            Some(273),
+            Some("custom-template"),
+        );
+        assert_eq!(
+            provenance.model_sha256,
+            Some(crate::model::file_sha256(&model).unwrap())
+        );
+        assert_eq!(
+            provenance.projector_sha256,
+            Some(crate::model::file_sha256(&projector).unwrap())
+        );
+        assert_eq!(
+            provenance.engine_sha256,
+            Some(crate::model::file_sha256(&engine).unwrap())
+        );
+        assert_eq!(
+            provenance.configured_model.as_deref(),
+            Some("Unlimited-OCR-2-Q8_0.gguf")
+        );
+        assert!(provenance.model_revision.is_none());
+        assert!(provenance.engine_revision.is_none());
+        assert!(provenance.engine_library.is_none());
+        assert!(provenance.managed_engine.is_none());
+        let startup = provenance.local_startup.unwrap();
+        assert_eq!(startup.image_max_tokens, Some(273));
+        assert_eq!(startup.chat_template.as_deref(), Some("custom-template"));
+        assert_eq!(startup.context_size, 32768);
+        assert_eq!(startup.parallel_sequences, 1);
+        assert!(!startup.context_shift);
+        assert!(startup.special && startup.jinja);
+    }
+
+    #[test]
+    fn fake_managed_path_and_manifest_are_not_build_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir
+            .path()
+            .join("tools/llama-server/fake-release/fake-patch");
+        let payload = root.join("payload");
+        std::fs::create_dir_all(&payload).unwrap();
+        let engine = payload.join("llama-server");
+        std::fs::write(&engine, b"not a pinned executable").unwrap();
+        std::fs::write(root.join("manifest.json"), br#"{"release_tag":"fake-release","llama_revision":"fake-revision","patch_revision":"fake-patch"}"#).unwrap();
+        assert!(managed_engine_identity(&engine).is_none());
     }
 }

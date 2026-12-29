@@ -56,7 +56,8 @@ pub(crate) fn update_status(
     conn.execute(
         "UPDATE jobs SET status = ?2, output_path = ?3, error = ?4, updated_at = ?5,
                 page_count = ?6, duration_ms = ?7, backend = ?8, output_mode = ?9,
-                artifacts_json = ?10, warnings_json = ?11
+                artifacts_json = ?10, warnings_json = ?11,
+                effective_config = COALESCE(?12, effective_config)
          WHERE id = ?1",
         params![
             id,
@@ -70,6 +71,10 @@ pub(crate) fn update_status(
             metrics.output_mode,
             serde_json::to_string(&metrics.artifacts).map_err(|e| e.to_string())?,
             serde_json::to_string(&metrics.warnings).map_err(|e| e.to_string())?,
+            metrics
+                .effective_config
+                .as_ref()
+                .map(serde_json::Value::to_string),
         ],
     )
     .map_err(|e| format!("could not update job {id}: {e}"))?;

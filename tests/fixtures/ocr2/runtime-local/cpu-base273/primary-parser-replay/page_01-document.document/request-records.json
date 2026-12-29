@@ -1,0 +1,22 @@
+[
+  {
+    "window_index": 0,
+    "source_pages": [
+      1,
+      2,
+      3
+    ],
+    "raw": "<PAGE><BLOCK>text[50, 42, 504, 65]<FORK>SOURCE PAGE A - PORTRAIT\n<BLOCK>text[50, 69, 711, 93]<FORK>TABLE 1 CONTINUES ON THE NEXT PAGE.\n<BLOCK>text[50, 97, 711, 120]<FORK>THE SHARED PARAGRAPH STARTS ON THIS\n<MERGE>\n<BLOCK>text[50, 123, 375, 146]<FORK>PHYSICAL PAGE AND\n<BLOCK>table[55, 264, 684, 414]<FORK><table><tr><td>ITEM</td><td>VALUE</td></tr><tr><td>ALPHA</td><td>11</td></tr><tr><td>BETA</td><td>22</td></tr></table>\n<PAGE><BLOCK>text[33, 62, 374, 94]<FORK>SOURCE PAGE B - LANDSCAPE\n<BLOCK>text[33, 98, 532, 132]<FORK>CONTINUES ON THIS NEXT PHYSICAL PAGE.\n<BLOCK>text[33, 136, 545, 169]<FORK>THIS SENTENCE COMPLETES THE PARAGRAPH.\n<BLOCK>text[34, 173, 277, 205]<FORK>TABLE 1 CONTINUED.\n<BLOCK>table[38, 374, 487, 585]<FORK><table><tr><td>ITEM</td><td>VALUE</td></tr><tr><td>GAMMA</td><td>33</td></tr><tr><td>DELTA</td><td>44</td></tr></table>\n<PAGE><｜end▁of▁sentence｜>",
+    "finish_reason": "stop",
+    "usage": {
+      "completion_tokens": 300,
+      "prompt_tokens": 827,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "total_tokens": 1127
+    },
+    "complete": true,
+    "stop_reason": null
+  }
+]

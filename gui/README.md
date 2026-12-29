@@ -1,6 +1,30 @@
 # unlocr GUI
 
-Desktop frontend for `unlocr` built with Tauri 2 and Vanilla HTML/JS.
+The [desktop app in this fork](../README.md#what-changed-in-this-fork) runs
+Unlimited-OCR-2 and can save a searchable PDF alongside the recognized text.
+
+## Workspace and PDF export
+
+1. Import a PDF or image in **Workspace**. Model cache and system checks run in
+   the background at startup. Choose a quantization under **Processing → Quant**
+   and click **Load model**.
+2. Select **Result format**. To keep the detected page layout, enable
+   **Also save a PDF with restored layout** and click **Run OCR**.
+3. Open **Markdown review → OCR results → Open layout PDF**. Check the warnings
+   for any approximations in the PDF.
+
+Already have layout JSON or raw OCR markup? Open **Create PDF** in the sidebar
+to export it without loading a model. See the [PDF guide](../docs/PDF_LAYOUT_EXPORT.md)
+for source images, tables, formulas and re-export.
+
+### Stopping a run and managing notifications
+
+- During recognition, **Run OCR** changes to **Stop**. You can also stop from
+  the progress window. This cancels the current request and stops the batch.
+  The model stays loaded for the next run. Choose **Unload** to free memory.
+- Click a popup or focus it and press **Enter** or **Space** to dismiss it.
+  Progress updates won't reopen it. Disable popups under **Settings → Toast
+  notifications**. The change applies immediately and persists across restarts.
 
 ## Keyboard Shortcuts (Accessibility & Productivity)
 
@@ -32,17 +56,20 @@ These shortcuts execute actions directly. Note that native menu bar shortcuts us
 | **`Cmd/Ctrl + O`** | `File > Load PDF...` | **Load PDF / Image** | Opens the native OS file picker to select a PDF/image. *(Note: **`Alt + I`** also works on Workspace/Board views).* |
 | **`Cmd/Ctrl + M`** | `File > Load Model` | **Load Model** | Warm-loads the selected OCR GGUF/model. |
 | **`Cmd/Ctrl + Shift + U`** | `File > Unload Model` | **Unload Model** | Unloads the model from memory to free system RAM. |
-| **`Ctrl + Enter`** | *N/A* | **Run OCR** | Starts the OCR execution for queued files (Workspace/Board views). *(Note: **`Alt + Enter`** also works).* |
+| **`Cmd/Ctrl + Enter`** | *N/A* | **Run OCR / Stop** | Activates the run button in Workspace or Board. **`Alt + Enter`** also works outside text fields. |
 | **`Alt + M`** | *N/A* | **Focus Editor** | Shifts focus directly inside the Markdown text area (Markdown Review view). |
 | **`Alt + N`** | *N/A* | **Toggle Notifications** | Opens/closes the notification panel dropdown in the top bar. |
 
-*Note: Custom shortcuts containing modifier keys (`Alt` or `Ctrl`) work globally, even while typing inside text fields or editing markdown.*
+While editing text, **Alt** shortcuts are disabled. **Cmd/Ctrl + Enter** still
+activates the run button in Workspace or Board.
 
 ---
 
 ## Build & Run
 
-Ensure you are inside the `gui/` directory before running these commands:
+Install the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)
+and the CLI (`cargo install tauri-cli --version "^2" --locked`). Run the following
+commands from `gui/`. The frontend uses plain HTML and JavaScript.
 
 ### Development Mode
 Runs the application with hot-reloading for frontend modifications:

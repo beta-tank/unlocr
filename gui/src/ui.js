@@ -128,6 +128,8 @@ export function makeUi() {
   function gate() {
     if (!runBtn) return;
     runBtn.disabled = running ? stopping : !modelLoaded;
+    const imageDocumentBtn = document.getElementById("imageDocumentBtn");
+    if (imageDocumentBtn) imageDocumentBtn.disabled = running || !modelLoaded;
     runBtn.classList.toggle("is-blocked", !running && !modelLoaded);
     if (running) {
       runBtn.textContent = tr(stopping ? "run.stopping" : "run.stop");
@@ -145,6 +147,10 @@ export function makeUi() {
   }
 
   const api = {
+    setPlan(text) {
+      const el = document.getElementById("actualPlan");
+      if (el) { el.textContent = text; el.hidden = !text; }
+    },
     setStatus(text) {
       if (statusText) statusText.textContent = text;
       if (popupStatus) popupStatus.textContent = text;
@@ -221,15 +227,8 @@ export function makeUi() {
       pendingChunk += chunk;
       if (!rafHandle) rafHandle = requestAnimationFrame(flushPartial);
     },
-    /** A page's generation hit max_tokens without a natural stop, not a real
-     *  transcription. Surface it as a toast (visible even if the popup is
-     *  minimized) and a note in the transcript so the flagged page isn't
-     *  silently trusted as real text. The GGUF-quant repetition-loop framing +
-     *  remedies (--repeat-penalty/--dry-multiplier/quality tier) only apply to
-     *  the local backend (see README "Repetition loops"); a remote/full-
-     *  precision backend hitting the same signal is more likely just a
-     *  legitimately dense page, so `isLocal` gates the extra hint sentence
-     *  rather than presenting it as a diagnosis for every backend. */
+    /** A request reached its output limit. The source-page number is provenance,
+     *  not evidence of a per-page repetition loop or of that page completing. */
     warnPageTruncated(page, isLocal) {
       const id = "truncated:" + runNonce + ":" + page;
       showToast(id, {

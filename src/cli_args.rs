@@ -2,11 +2,9 @@ use crate::Res;
 use clap::{Parser, ValueEnum};
 use std::path::PathBuf;
 
-/// HF repo of the full (non-GGUF) DeepSeek-OCR model. Served by vLLM, not
-/// llama.cpp; `--gpu` points the remote endpoint at a local vLLM instance
-/// serving this. See README "Run the full model on GPU" + colab/ notebook.
+/// Default served model name for the legacy --gpu endpoint shortcut.
 pub const UNLIMITED_OCR_REPO: &str = "baidu/Unlimited-OCR-2";
-/// Default base URL of a local `vllm serve` OpenAI server (`--gpu` shortcut).
+/// Legacy --gpu URL default; this does not identify or verify a backend.
 pub const VLLM_LOCAL_URL: &str = "http://localhost:8000";
 
 /// Command-line arguments for the unlocr application.
@@ -33,6 +31,13 @@ pub struct Args {
     /// lines and lines starting with # are skipped)
     #[arg(long)]
     pub from_list: Option<PathBuf>,
+
+    /// Recognize one ordered image document from FILE (one literal image path per
+    /// line, relative to FILE's directory). Preserves order and repeated paths;
+    /// skips blanks/# comments. No PDF, folder, or glob expansion. Processing mode
+    /// remains independent; Auto still selects Pages on unverified backends.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["inputs", "from_list", "recursive"])]
+    pub image_document_list: Option<PathBuf>,
 
     /// User/open password for encrypted PDF input. Prefer the UNLOCR_PDF_PASSWORD
     /// env var or --password-file so the secret stays out of your shell history and
@@ -84,9 +89,33 @@ pub struct Args {
     #[arg(long)]
     pub quant: Option<String>,
 
-    /// Max tokens generated per page (caps runaway generation on dense pages)
+    /// Legacy per-page output-token estimate/limit. In document/windowed mode,
+    /// each request reserves this many tokens per page; --max-output-tokens caps
+    /// the whole request without silently reducing the per-page estimate.
     #[arg(long, default_value_t = 8000)]
     pub max_tokens: u32,
+
+    /// Inference strategy, independent of --output-mode. Auto uses pages until
+    /// multi-page inference is verified; document/windowed are experimental.
+    #[arg(long, value_enum, default_value_t = ProcessingModeArg::Auto)]
+    pub processing_mode: ProcessingModeArg,
+
+    /// Maximum pages per request (budgets may require smaller windows)
+    #[arg(long)]
+    pub pages_per_request: Option<usize>,
+
+    /// Output-token ceiling per request (not per page)
+    #[arg(long)]
+    pub max_output_tokens: Option<u32>,
+
+    /// Maximum serialized request size in bytes (default: 64 MiB)
+    #[arg(long, default_value_t = 64 * 1024 * 1024)]
+    pub max_payload_bytes: usize,
+
+    /// Save raw responses, the structured document, and its resource manifest.
+    /// Incomplete runs always save these artifacts before returning failure.
+    #[arg(long)]
+    pub save_document: bool,
 
     /// Instruction preset: markdown uses the trained v2 instruction (default).
     /// grounding/free/figure are experimental legacy prompts. Ignored when
@@ -190,9 +219,9 @@ pub struct Args {
     pub keep_images: bool,
 
     /// Remote OpenAI-compatible endpoint base URL (e.g. http://host:8080). When
-    /// set, skips the local llama-server spawn and model download: pages are
-    /// rasterized locally and OCR'd against this endpoint. Only llama.cpp
-    /// (PR #17400), vLLM, and SGLang are known to support these OCR models;
+    /// set, skips the local llama-server spawn and model download: inputs are
+    /// rasterized locally and OCR'd against this endpoint. Server/model support
+    /// must be checked separately; a URL or model name never selects a profile.
     /// --quant/--quality/--llama-bin/--port are ignored in this mode.
     #[arg(long)]
     pub endpoint: Option<String>,
@@ -207,13 +236,56 @@ pub struct Args {
     #[arg(long)]
     pub endpoint_model: Option<String>,
 
-    /// Run the full (non-GGUF) Unlimited-OCR-2 model on GPU via a local vLLM server.
-    /// Shortcut: when set and --endpoint is unset, defaults --endpoint to
-    /// http://localhost:8000 and --endpoint-model to baidu/Unlimited-OCR-2.
-    /// Start the server first (see README "Run the full model on GPU"): vllm serve
-    /// baidu/Unlimited-OCR-2.
+    /// Explicit remote wire protocol. Generic OpenAI is single-page and
+    /// unverified; pinned-llama/sglang-ocr2 enable experimental multi-page
+    /// requests, not verified inference. Never inferred from URL/model name.
+    #[arg(long, value_enum, default_value_t = EndpointProfileArg::GenericOpenai)]
+    pub endpoint_profile: EndpointProfileArg,
+
+    /// JSON SGLang OCR2 configuration from the matching customized Python wheel:
+    /// custom_logit_processor, processor_revision, crop_mode, max_page_tokens.
+    /// Requires --endpoint-profile sglang-ocr2 and --endpoint-model.
+    #[arg(long, value_name = "FILE")]
+    pub sglang_config: Option<PathBuf>,
+
+    /// Legacy URL/model shortcut: defaults --endpoint to http://localhost:8000
+    /// and --endpoint-model to baidu/Unlimited-OCR-2. Uses unverified generic
+    /// OpenAI unless --endpoint-profile is explicitly selected. Start a
+    /// compatible server separately; this flag does not verify GPU/model support.
     #[arg(long)]
     pub gpu: bool,
+}
+
+impl Args {
+    /// Explicit container lists deliberately bypass expand_inputs' sort/dedup.
+    pub(crate) fn resolved_inputs(&self) -> Res<Vec<PathBuf>> {
+        let Some(list) = &self.image_document_list else {
+            return unlocr::inputs::expand_inputs(
+                &self.inputs,
+                self.from_list.as_deref(),
+                self.recursive,
+            );
+        };
+        let text = std::fs::read_to_string(list)
+            .map_err(|e| format!("--image-document-list {}: {e}", list.display()))?;
+        let root = list.parent().unwrap_or(std::path::Path::new("."));
+        let mut images = Vec::new();
+        for line in text
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with('#'))
+        {
+            let path = root.join(line);
+            if !unlocr::inputs::is_image(&path) || !path.is_file() {
+                return Err(format!("{}: ordered documents require literal image files (no PDFs, folders, or globs)", path.display()).into());
+            }
+            images.push(path);
+        }
+        if images.is_empty() {
+            return Err("--image-document-list contains no images".into());
+        }
+        Ok(images)
+    }
 }
 
 /// Subcommands available in the unlocr CLI.
@@ -325,7 +397,128 @@ impl OutputModeArg {
     }
 }
 
+/// CLI spelling stays separate from the core's clap-free inference enum.
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub enum ProcessingModeArg {
+    Auto,
+    Document,
+    Windowed,
+    Pages,
+}
+
+impl ProcessingModeArg {
+    pub fn to_mode(self) -> unlocr::ProcessingMode {
+        match self {
+            Self::Auto => unlocr::ProcessingMode::Auto,
+            Self::Document => unlocr::ProcessingMode::Document,
+            Self::Windowed => unlocr::ProcessingMode::Windowed,
+            Self::Pages => unlocr::ProcessingMode::Pages,
+        }
+    }
+}
+
+/// Explicit mapping to the core's serde names (generic_open_ai, pinned_llama,
+/// sglang_ocr2); the public CLI uses hyphenated values.
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub enum EndpointProfileArg {
+    #[value(name = "generic-openai")]
+    GenericOpenai,
+    PinnedLlama,
+    SglangOcr2,
+}
+
+impl EndpointProfileArg {
+    pub fn to_profile(self) -> unlocr::server::ProtocolProfile {
+        match self {
+            Self::GenericOpenai => unlocr::server::ProtocolProfile::GenericOpenAi,
+            Self::PinnedLlama => unlocr::server::ProtocolProfile::PinnedLlama,
+            Self::SglangOcr2 => unlocr::server::ProtocolProfile::SglangOcr2,
+        }
+    }
+}
+
 impl Args {
+    /// Canonical Args -> Options conversion, used for early validation and for
+    /// execution. Keep numeric guards in OcrOptions::validate, before downloads.
+    pub fn ocr_options(&self) -> Res<unlocr::OcrOptions> {
+        let local = self.endpoint.is_none() && !self.gpu;
+        let mut opts = unlocr::OcrOptions {
+            quant: self
+                .quant
+                .clone()
+                .unwrap_or_else(|| self.quality.quant().to_string()),
+            max_tokens: self.max_tokens,
+            processing_mode: self.processing_mode.to_mode(),
+            pages_per_request: self.pages_per_request,
+            max_output_tokens: self.max_output_tokens,
+            max_payload_bytes: self.max_payload_bytes,
+            save_document: self.save_document,
+            remote_profile: self.endpoint_profile.to_profile(),
+            dpi: self.dpi,
+            prompt: self.resolved_prompt(),
+            result_format: self.resolved_result_format(),
+            port: self.port,
+            model_dir: self.model_dir.clone(),
+            keep_images: self.keep_images,
+            image_max_tokens: self.image_max_tokens,
+            chat_template: self.chat_template.clone(),
+            repeat_penalty: self.repeat_penalty.or(local.then_some(1.3)),
+            dry_multiplier: self.dry_multiplier.or(local.then_some(1.0)),
+            dry_base: self.dry_base,
+            dry_allowed_length: self.dry_allowed_length,
+            dry_penalty_last_n: self.dry_penalty_last_n,
+            temperature: self.temperature,
+            pages: self.resolved_pages()?,
+            // No context flag: local llama-server still has a fixed 32768 context.
+            ..unlocr::OcrOptions::default()
+        };
+        opts.validate()?;
+        opts.passwords = self.resolved_passwords()?;
+        Ok(opts)
+    }
+
+    /// Read and reject invalid protocol configuration before downloads/probes.
+    pub fn resolved_sglang_config(&self) -> Res<Option<unlocr::server::SglangOcr2Config>> {
+        if self.endpoint.is_none() && !self.gpu {
+            if self.endpoint_profile != EndpointProfileArg::GenericOpenai
+                || self.sglang_config.is_some()
+            {
+                return Err(
+                    "--endpoint-profile/--sglang-config require --endpoint or --gpu".into(),
+                );
+            }
+            return Ok(None);
+        }
+        if self.endpoint_profile != EndpointProfileArg::SglangOcr2 {
+            if self.sglang_config.is_some() {
+                return Err("--sglang-config requires --endpoint-profile sglang-ocr2".into());
+            }
+            return Ok(None);
+        }
+        let file = self
+            .sglang_config
+            .as_ref()
+            .ok_or("--endpoint-profile sglang-ocr2 requires --sglang-config FILE")?;
+        if self
+            .endpoint_model
+            .as_deref()
+            .is_none_or(|name| name.trim().is_empty())
+        {
+            return Err("--endpoint-profile sglang-ocr2 requires --endpoint-model (the server's served name)".into());
+        }
+        let bytes =
+            std::fs::read(file).map_err(|e| format!("--sglang-config {}: {e}", file.display()))?;
+        let config: unlocr::server::SglangOcr2Config = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("--sglang-config {}: {e}", file.display()))?;
+        if config.custom_logit_processor.trim().is_empty()
+            || config.processor_revision.trim().is_empty()
+            || config.max_page_tokens == 0
+        {
+            return Err("--sglang-config requires a nonempty custom_logit_processor/processor_revision and positive max_page_tokens".into());
+        }
+        Ok(Some(config))
+    }
+
     /// Explicit representation always wins. Preserve the old CLI prompt-based
     /// behavior only when --result-format is absent; library/GUI callers use the
     /// typed field directly and never infer format from a prompt.
@@ -352,9 +545,8 @@ impl Args {
             .unwrap_or_else(|| self.task.prompt().to_string())
     }
 
-    /// Apply the `--gpu` shortcut: fill the remote-endpoint defaults (local vLLM +
-    /// the full DeepSeek-OCR model) only where unset, so an explicit `--endpoint`/
-    /// `--endpoint-model` still wins. No-op unless `--gpu` is passed.
+    /// Fill legacy URL/model defaults only where unset. This never selects or
+    /// verifies a protocol profile. No-op unless `--gpu` is passed.
     pub fn apply_gpu_defaults(&mut self) {
         if !self.gpu {
             return;

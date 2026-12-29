@@ -1,0 +1,18 @@
+{
+  "method": "GET",
+  "route": "/metrics",
+  "request_bytes": 0,
+  "request_sha256": null,
+  "authenticated": false,
+  "response_headers": {
+    "Server": "llama.cpp",
+    "Content-Type": "text/plain; version=0.0.4",
+    "Content-Length": "2586"
+  },
+  "http_status": 200,
+  "capture": "HTTP entity body bytes, transfer framing removed by stdlib; SSE framing retained",
+  "headers_seconds": 0.0005157429986866191,
+  "elapsed_seconds": 0.0005585590006376151,
+  "response_bytes": 2586,
+  "response_sha256": "09ddc5bcf62dca605a30892edc456238b71ea2a9da49af9cb9aea9032ab2e886"
+}

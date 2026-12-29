@@ -1,3 +1,4 @@
+use crate::layout::framing;
 use crate::options::{OcrOutput, OutputMode, ResultFormat};
 use crate::Res;
 use std::borrow::Cow;
@@ -157,6 +158,12 @@ pub fn format_result(text: &str, format: ResultFormat) -> String {
 }
 
 pub(crate) fn clean_layout_annotations(text: &str, plain_text: bool) -> String {
+    clean_layout_content(framing::strip(text), plain_text)
+}
+
+/// Clean already-parsed block content without treating each block's edges as
+/// protocol boundaries. The physical parser has already handled page framing.
+pub(crate) fn clean_layout_content(text: &str, plain_text: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut first = true;
     for line in text.lines() {
@@ -420,6 +427,7 @@ fn split_layout_prefix(line: &str) -> Option<(&str, &str, usize)> {
 pub(crate) struct AnnotationStripper {
     buf: String,
     plain_text: bool,
+    at_start: bool,
 }
 
 impl AnnotationStripper {
@@ -432,6 +440,7 @@ impl AnnotationStripper {
         AnnotationStripper {
             buf: String::new(),
             plain_text,
+            at_start: true,
         }
     }
 
@@ -439,10 +448,21 @@ impl AnnotationStripper {
     /// available (each keeping its trailing newline), possibly empty.
     pub(crate) fn push(&mut self, chunk: &str) -> String {
         self.buf.push_str(chunk);
-        let Some(last_nl) = self.buf.rfind('\n') else {
+        let Some(mut last_nl) = self.buf.rfind('\n') else {
             return String::new();
         };
+        // A visible EOS at the current tail may be framing, but only finish()
+        // establishes that it really ends the response. Hold its line (including
+        // any appended text/table) until then; if more content follows, emit it
+        // literally. All other complete lines retain the existing buffering.
+        if let Some(prefix) = self.buf.trim_end().strip_suffix(framing::EOS) {
+            let Some(before_eos_line) = prefix.rfind('\n') else {
+                return String::new();
+            };
+            last_nl = last_nl.min(before_eos_line);
+        }
         let complete: String = self.buf.drain(..=last_nl).collect();
+        let complete = self.strip_start(&complete);
         let mut out = String::new();
         for line in complete.lines() {
             if let Some(l) = clean_layout_line(line, self.plain_text) {
@@ -459,7 +479,17 @@ impl AnnotationStripper {
         if rest.is_empty() {
             return String::new();
         }
-        clean_layout_line(&rest, self.plain_text).unwrap_or_default()
+        let rest = self.strip_start(&rest);
+        clean_layout_content(framing::strip_end(rest), self.plain_text)
+    }
+
+    fn strip_start<'a>(&mut self, text: &'a str) -> &'a str {
+        if self.at_start {
+            self.at_start = text.trim().is_empty();
+            framing::strip_start(text)
+        } else {
+            text
+        }
     }
 }
 
@@ -470,4 +500,72 @@ impl AnnotationStripper {
 pub fn push_page(md: &mut String, idx: usize, text: &str) {
     md.push_str(&format!("\n\n<!-- page {} -->\n\n", idx + 1));
     md.push_str(text);
+}
+
+#[cfg(test)]
+mod framing_tests {
+    use super::*;
+
+    #[test]
+    fn pages_final_cleanup_and_split_stream_framing_keep_raw_and_literals() {
+        let literal = format!(
+            "Quoted \"{}\" and `{}` <custom>keep</custom> <unknown",
+            framing::EOS,
+            framing::BOS
+        );
+        for body in [
+            "<PAGE>".to_string(),
+            "<PAGE><BLOCK>text[1,2,3,4]<FORK>Final text".to_string(),
+            "<PAGE><BLOCK>table[1,2,3,4]<FORK><table><tr><td>A</td><td>B</td></tr></table>"
+                .to_string(),
+            literal.clone(),
+        ] {
+            for whitespace in ["", "\n", " \n\n  "] {
+                let raw = format!("{}{}{}{whitespace}", framing::BOS, body, framing::EOS);
+                assert_eq!(
+                    format_result(&raw, ResultFormat::Raw).as_bytes(),
+                    raw.as_bytes()
+                );
+                for format in [ResultFormat::Markdown, ResultFormat::Text] {
+                    let expected = format_result(&body, format);
+                    assert_eq!(format_result(&raw, format), expected);
+                    // Every UTF-8 split, including splits inside BOS/EOS. Complete
+                    // lines and final unterminated tails both use the same policy.
+                    for end in raw.char_indices().map(|(i, _)| i) {
+                        let mut s =
+                            AnnotationStripper::with_plain_text(format == ResultFormat::Text);
+                        let mut text = s.push(&raw[..end]);
+                        text.push_str(&s.push(&raw[end..]));
+                        text.push_str(&s.finish());
+                        assert_eq!(text.trim_end(), expected.trim_end(), "split {end}: {raw:?}");
+                    }
+                }
+            }
+        }
+        // A line ending in a marker is still literal if more response text follows.
+        let raw = format!("{literal}\n{}\nnext line\n", framing::EOS);
+        for plain_text in [false, true] {
+            let mut s = AnnotationStripper::with_plain_text(plain_text);
+            let mut text = String::new();
+            for ch in raw.chars() {
+                text.push_str(&s.push(&ch.to_string()));
+            }
+            text.push_str(&s.finish());
+            assert_eq!(text, raw);
+            assert_eq!(clean_layout_annotations(&raw, plain_text), raw.trim_end());
+        }
+        for literal in [
+            "<eos>",
+            "<|end_of_sentence|>",
+            "<｜end▁of▁sentence",
+            "<unknown>",
+            "tail <unknown",
+            framing::BOS, // BOS is not an end token.
+        ] {
+            let raw = format!("Ordinary text {literal}");
+            for format in [ResultFormat::Markdown, ResultFormat::Text] {
+                assert_eq!(format_result(&raw, format), raw);
+            }
+        }
+    }
 }

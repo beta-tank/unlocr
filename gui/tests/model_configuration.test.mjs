@@ -27,7 +27,7 @@ globalThis.localStorage = { getItem: () => null, setItem() {} };
 const options = await import("../src/options.js");
 const settings = await import("../src/settings.js");
 const { wireQuickSettingsPopup } = await import("../src/quick_settings.js");
-const { runOcrOnPath } = await import("../src/run_ocr.js");
+const { runOcrOnPath, runOcrOnImages } = await import("../src/run_ocr.js");
 const { wireModelBar } = await import("../src/model.js");
 const add = (id, value) => { const el = new Control(id, value); controls.set(id, el); return el; };
 const el = (id) => controls.get(id);
@@ -42,6 +42,8 @@ function setup() {
     optDryBase: "", optDryAllowedLength: "", optDryPenaltyLastN: "",
     optChatTemplate: "", optTemperature: "0.2", optResultFormat: "markdown",
     optPagesMode: "all", optOutputMode: "single", remoteUrl: "https://remote.example/v1",
+    optProcessingMode: "auto", optPagesPerRequest: "", optMaxOutputTokens: "",
+    remoteProfile: "generic_open_ai", sglangProcessor: "", sglangRevision: "", sglangMaxPageTokens: "",
     remoteModel: "served-alias", remoteKey: "••••••••", setLlamaBin: "",
     setMode: "local", setQuant: "Q8_0", setDpi: "144", setMaxTokens: "8000", setPrompt: "local prompt",
     setRemoteUrl: "https://remote.example/v1", setRemoteModel: "served-alias", setRemoteKey: "••••••••",
@@ -49,6 +51,8 @@ function setup() {
   })) add(id, value);
   ["optKeepImages", "optAntiLoop", "settingsSave", "effectiveVals", "pendingModelChanges"].forEach((id) => add(id));
   add("optSaveLayoutPdf").type = "checkbox";
+  add("optSaveDocument").type = "checkbox";
+  add("sglangCropMode").type = "checkbox";
   let saved = settings.mergeSettingsPatch({ mode: "local", defaultQuant: "Q8_0", defaultDpi: 144,
     defaultMaxTokens: 8000, defaultPrompt: "local prompt", temperature: 0.2, visionMode: "base",
     repetitionProfile: "manual", repeatPenalty: 1.1, dryMultiplier: 0, remoteApiKey: "••••••••",
@@ -96,6 +100,99 @@ test("Workspace switches preserve profiles; narrow edits cannot overwrite other 
   assert.equal(el("optTemperature").value, 0.2);
   assert.equal(el("optRepeatPenalty").value, 1.1);
   assert.equal(ctx.saved().defaultDpi, 300);
+});
+
+test("document settings survive independent writers and remain independent of output files/format", async () => {
+  const ctx = setup();
+  settings.wireAutoSaveEngineOptions();
+  for (const [id, value] of [["optProcessingMode", "windowed"], ["optPagesPerRequest", "2"], ["optMaxOutputTokens", "18000"]]) {
+    el(id).value = value;
+    await el(id).fire();
+  }
+  el("optSaveDocument").checked = true;
+  await el("optSaveDocument").fire();
+  await settings.patchSettings(ctx.bridge, () => ({ defaultDpi: 200 }), "independent writer");
+  assert.equal(ctx.saved().processingMode, "windowed");
+  assert.equal(ctx.saved().pagesPerRequest, 2);
+  assert.equal(ctx.saved().maxOutputTokens, 18000);
+  assert.equal(ctx.saved().saveDocument, true);
+  settings.applySettingsToControls(ctx.saved());
+  el("optOutputMode").value = "pages";
+  el("optResultFormat").value = "raw";
+  assert.equal(await runOcrOnPath("/tmp/input.png", null, null, { value: [] }), true);
+  const payload = ctx.calls.find(([cmd]) => cmd === "run_ocr")[1];
+  assert.equal(payload.processingMode, "windowed");
+  assert.equal(payload.pagesPerRequest, 2);
+  assert.equal(payload.maxOutputTokens, 18000);
+  assert.equal(payload.saveDocument, true);
+  assert.equal(payload.outputMode, "pages");
+  assert.equal(payload.resultFormat, "raw");
+  el("optPagesPerRequest").value = "0";
+  assert.equal(options.readRunOptions().pagesPerRequest, 0, "zero must reach the core range guard");
+});
+
+test("SGLang profile preserves the opaque processor exactly and requires a reload", async () => {
+  const ctx = setup();
+  el("enginePreset").value = "custom";
+  settings.wireAutoSaveEngineOptions();
+  for (const [id, value] of [["remoteProfile", "sglang_ocr2"], ["sglangProcessor", "  opaque\nPython wheel artifact  "], ["sglangRevision", "wheel-rev"], ["sglangMaxPageTokens", "9000"]]) {
+    el(id).value = value;
+    await el(id).fire();
+  }
+  const loaded = options.readLoadOptions();
+  assert.equal(loaded.remoteProfile, "sglang_ocr2");
+  assert.equal(loaded.sglang.custom_logit_processor, "  opaque\nPython wheel artifact  ");
+  assert.equal(ctx.saved().remoteConfig.sglangProcessor, loaded.sglang.custom_logit_processor);
+  assert.equal(options.hasPendingLoadChanges(loaded, { mode: "remote", baseUrl: loaded.baseUrl, model: loaded.model }), true);
+  el("sglangCropMode").checked = true;
+  await el("sglangCropMode").fire();
+  el("enginePreset").value = "llamacpp";
+  await el("enginePreset").fire();
+  await settings.patchSettings(ctx.bridge, () => ({ defaultDpi: 300 }), "unrelated local edit");
+  el("enginePreset").value = "custom";
+  await el("enginePreset").fire();
+  assert.deepEqual(options.readLoadOptions().sglang, { ...loaded.sglang, crop_mode: true });
+  el("remoteProfile").value = "generic_open_ai";
+  assert.equal(options.readLoadOptions().sglang, null);
+});
+
+test("legacy settings default to Auto and generic without replacing expert overrides", () => {
+  const ctx = setup();
+  const legacy = ctx.saved();
+  delete legacy.processingMode;
+  delete legacy.pagesPerRequest;
+  delete legacy.maxOutputTokens;
+  delete legacy.remoteProfile;
+  delete legacy.saveDocument;
+  el("optProcessingMode").value = "document";
+  el("remoteProfile").value = "sglang_ocr2";
+  el("optSaveDocument").checked = true;
+  settings.applySettingsToControls(legacy);
+  assert.equal(options.readRunOptions().processingMode, "auto");
+  assert.equal(options.readRunOptions().saveDocument, false);
+  assert.equal(options.readRunOptions().pagesPerRequest, null);
+  assert.equal(options.readRunOptions().maxOutputTokens, null);
+  assert.equal(el("remoteProfile").value, "generic_open_ai");
+  assert.equal(el("optRepeatPenalty").value, legacy.repeatPenalty);
+  assert.equal(el("optRepetitionProfile").value, "manual");
+});
+
+test("incomplete saved results preview but never create a success notification", async () => {
+  const ctx = setup();
+  const invoke = ctx.bridge.core.invoke;
+  let stopped = false;
+  ctx.bridge.core.invoke = async (command, payload) => command === "run_ocr" ? {
+    paths: [], combined: "available text", artifacts: [], warnings: [], stopped,
+    effectiveConfig: { completeness: "incomplete", completedPages: 2, expectedPages: 11, stopReason: "length" },
+  } : invoke(command, payload);
+  const preview = [];
+  assert.equal(await runOcrOnPath("/tmp/input.png", null, { clear() {}, render: (text) => preview.push(text) }, { value: [] }), false);
+  assert.deepEqual(preview, ["available text"]);
+  const notes = ctx.calls.filter(([cmd]) => cmd === "add_notification");
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0][1].kind, "info");
+  stopped = true;
+  assert.equal(await runOcrOnPath("/tmp/input.png", null, null, { value: [] }), "stopped");
 });
 
 test("queued Workspace saves capture the changed value before a connection switch", async () => {
@@ -222,6 +319,31 @@ test("run options use the loaded backend; result format never changes the prompt
     assert.equal(payload.prompt, "local prompt");
     assert.equal(payload.dryMultiplier, 0);
     assert.equal(rendered[0][0], "\n<PAGE><BLOCK>text<FORK>raw & text\n");
+  }
+});
+
+test("only the explicit image action sends an ordered container and leaves independent controls intact", async () => {
+  const ctx = setup();
+  el("optProcessingMode").value = "windowed";
+  el("optPagesPerRequest").value = "2";
+  el("optOutputMode").value = "both";
+  el("optResultFormat").value = "text";
+  const images = ["/tmp/b.png", "/tmp/a.png", "/tmp/b.png"];
+  assert.equal(await runOcrOnImages(images, null, null, { value: [] }, { file: "assembled.md" }), true);
+  let payload = ctx.calls.filter(([command]) => command === "run_ocr").at(-1)[1];
+  assert.deepEqual(payload.inputs, []);
+  assert.deepEqual(payload.imageDocument, images);
+  assert.equal(payload.processingMode, "windowed");
+  assert.equal(payload.pagesPerRequest, 2);
+  assert.equal(payload.outputMode, "both");
+  assert.equal(payload.resultFormat, "text");
+  assert.equal(payload.prompt, "local prompt");
+  assert.equal(payload.outFile, "assembled.md");
+  for (const image of images) {
+    assert.equal(await runOcrOnPath(image, null, null, { value: [] }), true);
+    payload = ctx.calls.filter(([command]) => command === "run_ocr").at(-1)[1];
+    assert.deepEqual(payload.inputs, [image]);
+    assert.equal(payload.imageDocument, null, "ordinary queue dispatch must never assemble implicitly");
   }
 });
 

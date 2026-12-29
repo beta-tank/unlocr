@@ -1493,6 +1493,10 @@ button {
 
 .job-card--done::before { background: var(--green); color: var(--green); }
 .job-card--failed::before { background: var(--red); color: var(--red); }
+.job-card--incomplete::before { background: var(--red); color: var(--red); }
+.job-card--incomplete .job-card__status { color: var(--red); }
+#actualPlan { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto; }
+.run-config-snapshot { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 20rem; overflow: auto; }
 .job-card--running::before { background: var(--amber); color: var(--amber); }
 .job-card--queued::before { background: var(--violet); color: var(--violet); }
 
@@ -2205,3 +2209,10 @@ button {
 .layout-export__document progress { width: min(100%, 320px); margin-right: 12px; }
 .layout-export__document details { margin-top: 12px; }
 .layout-export__document summary { cursor: pointer; }
+#imageDocumentDialog {
+  max-width: min(48rem, 90vw);
+  max-height: 85vh;
+  overflow: auto;
+}
+#imageDocumentPages li { margin-block: .6rem; overflow-wrap: anywhere; }
+#imageDocumentPages button { margin-inline-start: .5rem; }

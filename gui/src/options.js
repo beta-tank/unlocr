@@ -38,6 +38,13 @@ export function readLoadOptions() {
     baseUrl: mode === "remote" ? value("remoteUrl") || null : null,
     apiKey: mode === "remote" ? value("remoteKey") || null : null,
     model: mode === "remote" ? value("remoteModel") || null : null,
+    remoteProfile: mode === "remote" ? value("remoteProfile") || "generic_open_ai" : null,
+    sglang: mode === "remote" && value("remoteProfile") === "sglang_ocr2" ? {
+      custom_logit_processor: control("sglangProcessor")?.value || "",
+      processor_revision: value("sglangRevision"),
+      crop_mode: !!control("sglangCropMode")?.checked,
+      max_page_tokens: optionalInteger(control("sglangMaxPageTokens")) ?? 8000,
+    } : null,
     llamaBin: mode === "local" ? value("setLlamaBin") || null : null,
     modelFile,
     mmprojFile: mode === "local" ? path("mmprojFilePath") : null,
@@ -80,6 +87,8 @@ export function hasPendingLoadChanges(selected, applied, accepted = null) {
   if (selected.mode === "remote") {
     return publicEndpoint(selected.baseUrl) !== publicEndpoint(applied.baseUrl)
       || !same(selected.model, applied.model)
+      || !same(selected.remoteProfile || "generic_open_ai", applied.remoteProfile || "generic_open_ai")
+      || JSON.stringify(selected.sglang ?? null) !== JSON.stringify(applied.sglang ?? null)
       || !!(accepted && (!same(selected.apiKey, accepted.apiKey) || !same(selected.baseUrl, accepted.baseUrl)));
   }
   const custom = !!selected.modelFile;
@@ -99,13 +108,16 @@ export function hasPendingLoadChanges(selected, applied, accepted = null) {
 
 /** Settings restore can call this without generating autosave events. */
 export function applyOptionVisibility(skipDpiProfile = false) {
-  const selected = readLoadOptions();
+  const selected = { mode: value("enginePreset") === "custom" ? "remote" : "local",
+    visionMode: value("optVisionMode") || "auto", modelFile: control("modelFilePath")?.dataset?.path,
+    remoteProfile: value("remoteProfile") || "generic_open_ai" };
   const remote = selected.mode === "remote";
   const hide = (id, hidden) => { if (control(id)) control(id).hidden = hidden; };
   hide("visionField", remote);
   hide("visionExpertField", remote || selected.visionMode !== "expert");
   hide("templateExpertField", remote || !selected.modelFile);
   hide("embeddedTemplate", remote || !!selected.modelFile);
+  hide("sglangConfig", !remote || selected.remoteProfile !== "sglang_ocr2");
   if (control("optQuant")) control("optQuant").disabled = !!selected.modelFile;
   // Run options follow the *loaded* backend even while another mode is selected.
   const runRemote = modelStatus?.loaded ? modelStatus.mode === "remote" : remote;
@@ -129,6 +141,15 @@ export function applyInputPaths(paths) {
 export const numOr = (el, fallback) => {
   const v = parseInt((el && el.value) || "", 10);
   return Number.isFinite(v) && v > 0 ? v : fallback;
+};
+
+/** Blank is unset; explicit zero reaches the typed backend/core range guard. */
+export const optionalInteger = (el) => {
+  const raw = String(el?.value ?? "").trim();
+  if (!raw) return null;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < 0) throw new Error(tr("opts.invalidInteger"));
+  return n;
 };
 
 /** Optional float; blank/invalid -> null so the backend omits it (server default). */
@@ -203,6 +224,10 @@ export function readRunOptions() {
     quant: (quantEl && quantEl.value) || "Q8_0",
     dpi: numOr(dpiEl, DEFAULT_DPI),
     maxTokens: numOr(maxTokensEl, DEFAULT_MAX_TOKENS),
+    processingMode: value("optProcessingMode") || "auto",
+    pagesPerRequest: optionalInteger(control("optPagesPerRequest")),
+    maxOutputTokens: optionalInteger(control("optMaxOutputTokens")),
+    saveDocument: !!control("optSaveDocument")?.checked,
     keepImages: !!(keepImagesEl && keepImagesEl.checked),
     saveLayoutPdf: !!document.getElementById("optSaveLayoutPdf")?.checked,
     prompt: promptOr(promptEl, taskPrompt),
@@ -288,7 +313,7 @@ export function wirePageSelection() {
   modeEl.addEventListener("change", applyPageSelectionVisibility);
   applyPageSelectionVisibility();
   const refresh = () => { applyOptionVisibility(); renderEffectiveSummary(); };
-  ["enginePreset", "remoteUrl", "remoteModel", "remoteKey", "setLlamaBin"].forEach((id) => {
+  ["enginePreset", "remoteUrl", "remoteModel", "remoteKey", "remoteProfile", "sglangProcessor", "sglangRevision", "sglangMaxPageTokens", "sglangCropMode", "setLlamaBin"].forEach((id) => {
     control(id)?.addEventListener("input", refresh);
     control(id)?.addEventListener("change", refresh);
   });
@@ -327,7 +352,9 @@ export function renderEffectiveSummary(event) {
   applyOptionVisibility(event?.target?.id === "optDpiProfile");
   const vals = document.getElementById("effectiveVals");
   if (!vals) return;
-  const opts = readRunOptions();
+  let opts, selected;
+  try { opts = readRunOptions(); selected = readLoadOptions(); }
+  catch (error) { vals.textContent = String(error.message || error); return; }
   // Pull the human-readable tail of the prompt (strip a leading <|tag|>) and cap
   // it so a long custom prompt does not blow out the one-line summary.
   const promptShort = opts.prompt
@@ -345,7 +372,6 @@ export function renderEffectiveSummary(event) {
     else pagesNote = tr("eff.pageSingle", { n: f });
   }
   const applied = modelStatus?.loaded ? modelStatus.effectiveConfig : null;
-  const selected = readLoadOptions();
   const pending = !!applied && hasPendingLoadChanges(selected, applied, acceptedLoadOptions);
   let loaded = tr(modelStatus?.loaded ? "eff.snapshotUnavailable" : modelStatus ? "eff.notLoaded" : "eff.statusUnknown");
   if (applied) {
@@ -358,7 +384,8 @@ export function renderEffectiveSummary(event) {
         applied.mmprojFile ? tr("eff.projector", { name: applied.mmprojFile.split(/[/\\]/).pop() }) : ""];
     loaded = identity.filter(Boolean).join(" · ");
   }
-  const run = [tr("eff.perPage"), tr("opts.format." + opts.resultFormat),
+  const run = [tr("opts.processing." + opts.processingMode), tr("opts.format." + opts.resultFormat),
+    tr("eff.requestLimits", { pages: opts.pagesPerRequest ?? "auto", tokens: opts.maxOutputTokens ?? "auto" }),
     tr("eff.budget", { n: opts.maxTokens }), tr("eff.temperature", { n: opts.temperature ?? 0 }),
     tr("eff.repetition", { profile: tr("opts.repetition." + opts.repetitionProfile) }),
     control("optDpi")?.disabled ? tr("eff.imageInput") : tr("eff.dpi", { n: opts.dpi }),

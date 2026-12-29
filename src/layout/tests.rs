@@ -149,6 +149,18 @@ fn continuation_chains_follow_upstream_without_moving_blocks() {
 }
 
 #[test]
+fn explicit_title_chains_require_same_levels_and_do_not_start_from_plain_titles() {
+    let doc = parse("<PAGE><BLOCK>cross_title<LEVEL2>[0,0,1,1]<FORK>A<PAGE><BLOCK>append_title<LEVEL2>[0,0,1,1]<FORK>B<MERGE><BLOCK>title<LEVEL2>[0,0,1,1]<FORK>C<PAGE><BLOCK>append_title<LEVEL1>[0,0,1,1]<FORK>D");
+    assert_eq!(doc.pages[1].blocks[0].continuation_of, Some(1));
+    assert_eq!(doc.pages[1].blocks[1].continuation_of, Some(2));
+    assert_eq!(doc.pages[2].blocks[0].continuation_of, None);
+    assert!(has_code(&doc, "unresolved_continuation"));
+    let plain = parse("<PAGE><BLOCK>title<LEVEL2>[0,0,1,1]<FORK>A<PAGE><BLOCK>append_title<LEVEL2>[0,0,1,1]<FORK>B");
+    assert_eq!(plain.pages[1].blocks[0].continuation_of, None);
+    assert!(has_code(&plain, "unresolved_continuation"));
+}
+
+#[test]
 fn table_continuations_use_latest_table_and_skip_blank_pages() {
     let doc = parse("<PAGE><BLOCK>cross_table[0,0,1,1]<FORK>A<PAGE><BLOCK>table[0,0,1,1]<FORK>B<PAGE><PAGE><BLOCK>append_table[0,0,1,1]<FORK>C<PAGE><BLOCK>append_table[0,0,1,1]<FORK>D");
     assert!(doc.pages[2].blocks.is_empty());
@@ -285,4 +297,240 @@ fn every_utf8_fixture_prefix_remains_a_well_formed_document() {
             }
         }
     }
+}
+
+const REAL_OUTPUT: &str = include_str!(
+    "../../tests/fixtures/ocr2/runtime-local/cpu-base273/probe/document-stream/model-output.txt"
+);
+
+#[test]
+fn real_local_completion_has_a_blank_final_page_without_losing_raw_or_geometry() {
+    use crate::layout::{format_layout_document, format_logical_document};
+    use crate::{Completeness, OcrOptions, ProcessingMode, ResultFormat};
+
+    let tokenization: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/ocr2/runtime-local/cpu-base273/probe/tokenize-prompt/response.body"
+    ))
+    .unwrap();
+    assert_eq!(tokenization["tokens"][0]["id"], 0);
+    assert_eq!(
+        tokenization["tokens"][0]["piece"],
+        super::super::framing::BOS
+    );
+    let parsed = parse(REAL_OUTPUT);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    assert_eq!(parsed.pages.len(), 3);
+    assert_eq!(parsed.pages[0].blocks.len(), 5);
+    assert_eq!(parsed.pages[1].blocks.len(), 5);
+    assert!(parsed.pages[2].blocks.is_empty());
+    assert_eq!(parsed.pages[2].raw, super::super::framing::EOS);
+    let boxes = [
+        [50., 42., 504., 65.],
+        [50., 69., 711., 93.],
+        [50., 97., 711., 120.],
+        [50., 123., 375., 146.],
+        [55., 264., 684., 414.],
+        [33., 62., 374., 94.],
+        [33., 98., 532., 132.],
+        [33., 136., 545., 169.],
+        [34., 173., 277., 205.],
+        [38., 374., 487., 585.],
+    ];
+    for (block, expected) in parsed.pages.iter().flat_map(|p| &p.blocks).zip(boxes) {
+        let b = block.bbox.unwrap();
+        assert_eq!([b.x1, b.y1, b.x2, b.y2], expected);
+        assert_eq!(block.continuation_of, (block.id == 4).then_some(3));
+    }
+
+    // Replay the captured completion through the real document executor as well
+    // as the parser. This is parser regression coverage, not a new inference run.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ocr2/runtime-local/cpu-base273/probe");
+    let images: Vec<_> = ["page_01.png", "page_02.png", "page_03.png"]
+        .iter()
+        .map(|name| root.join(name))
+        .collect();
+    for streaming in [false, true] {
+        for format in [
+            ResultFormat::Markdown,
+            ResultFormat::Text,
+            ResultFormat::Raw,
+        ] {
+            let out = crate::ocr_image_document(
+                &RealCompletionReplay { streaming },
+                &images,
+                &OcrOptions {
+                    processing_mode: ProcessingMode::Document,
+                    result_format: format,
+                    max_tokens: 512,
+                    max_output_tokens: Some(2048),
+                    ..OcrOptions::default()
+                },
+                &mut |_| {},
+                &|| false,
+            )
+            .unwrap();
+            assert_eq!(out.completeness, Completeness::Complete);
+            assert_eq!((out.expected_pages, out.completed_pages), (3, 3));
+            assert_eq!(out.raw_responses.len(), 1);
+            assert_eq!(out.raw_responses[0].raw.as_bytes(), REAL_OUTPUT.as_bytes());
+            let doc = out.document.as_ref().unwrap();
+            assert!(doc.diagnostics.is_empty(), "{:?}", doc.diagnostics);
+            assert_eq!(doc.pages.len(), 3);
+            assert!(doc.pages[2].blocks.is_empty());
+            for (i, (page, segment)) in doc
+                .pages
+                .iter()
+                .zip(REAL_OUTPUT.split("<PAGE>").skip(1))
+                .enumerate()
+            {
+                assert_eq!(page.number, i + 1);
+                assert_eq!(page.raw.as_bytes(), segment.as_bytes());
+                assert_eq!(out.raw_pages[i], (i + 1, segment.to_string()));
+                let expected_size = if i == 1 { (675., 480.) } else { (480., 675.) };
+                assert_eq!((page.width_pt, page.height_pt), expected_size);
+            }
+            for derived in [ResultFormat::Markdown, ResultFormat::Text] {
+                let physical = format_layout_document(doc, derived).unwrap();
+                let logical = format_logical_document(doc, derived).unwrap();
+                for text in [&physical, &logical.text] {
+                    assert!(!text.contains(super::super::framing::EOS));
+                    for word in [
+                        "PORTRAIT",
+                        "LANDSCAPE",
+                        "ALPHA",
+                        "BETA",
+                        "GAMMA",
+                        "DELTA",
+                        "44",
+                    ] {
+                        assert!(text.contains(word), "missing {word}: {text}");
+                    }
+                }
+                let blank = logical.source_spans.last().unwrap();
+                assert_eq!(blank.source_page, 3);
+                assert_eq!(blank.output_group, None);
+                assert!(blank.block_ids.is_empty());
+                assert_eq!(blank.output_start, blank.output_end);
+                if derived == ResultFormat::Text {
+                    assert_eq!(physical.matches('\u{c}').count(), 2);
+                    assert!(physical.ends_with('\u{c}'));
+                } else {
+                    assert!(physical.ends_with("<!-- Page 3 -->"));
+                }
+            }
+            if format == ResultFormat::Raw {
+                assert_eq!(out.combined.as_bytes(), REAL_OUTPUT.as_bytes());
+                assert_eq!(out.pages, out.raw_pages);
+            } else {
+                assert!(!out.combined.contains(super::super::framing::EOS));
+                assert_eq!(out.pages[2].1, "");
+            }
+        }
+    }
+}
+
+struct RealCompletionReplay {
+    streaming: bool,
+}
+
+impl crate::server::ImageOcr for RealCompletionReplay {
+    #[allow(clippy::too_many_arguments)]
+    fn ocr_image(
+        &self,
+        _: &str,
+        _: &str,
+        _: u32,
+        _: Option<f32>,
+        _: Option<f32>,
+        _: Option<f32>,
+        _: Option<f32>,
+        _: Option<u32>,
+        _: Option<i32>,
+    ) -> crate::Res<crate::server::OcrResult> {
+        unreachable!("document replay must use the document API")
+    }
+
+    fn capabilities(&self) -> crate::server::BackendCapabilities {
+        crate::server::BackendCapabilities {
+            pinned_image_max_tokens: Some(273),
+            ..crate::server::ProtocolProfile::PinnedLlama.capabilities()
+        }
+    }
+
+    fn ocr_document_stream(
+        &self,
+        request: &crate::server::OcrRequest,
+        on_token: &mut dyn FnMut(&str) -> bool,
+        _: &dyn Fn() -> bool,
+    ) -> crate::Res<crate::server::DocumentOcrResult> {
+        assert_eq!(request.pages.len(), 3);
+        if self.streaming {
+            let sse = include_str!(
+                "../../tests/fixtures/ocr2/runtime-local/cpu-base273/probe/document-stream/response.body"
+            );
+            let mut assembled = String::new();
+            for data in sse.lines().filter_map(|line| line.strip_prefix("data: ")) {
+                if data == "[DONE]" {
+                    continue;
+                }
+                let event: serde_json::Value = serde_json::from_str(data).unwrap();
+                if let Some(chunk) = event["choices"][0]["delta"]["content"].as_str() {
+                    assembled.push_str(chunk);
+                    assert!(on_token(chunk));
+                }
+            }
+            assert_eq!(assembled, REAL_OUTPUT);
+        }
+        Ok(crate::server::DocumentOcrResult {
+            text: REAL_OUTPUT.into(),
+            finish_reason: Some("stop".into()),
+            complete: true,
+            ..Default::default()
+        })
+    }
+}
+
+#[test]
+fn framing_is_only_removed_from_page_edges_not_individual_blocks_or_literals() {
+    use crate::layout::{format_layout_document, format_logical_document};
+    use crate::ResultFormat;
+    let bos = super::super::framing::BOS;
+    let eos = super::super::framing::EOS;
+    for (kind, body) in [
+        ("text", "Final text"),
+        ("table", "<table><tr><td>Final cell</td></tr></table>"),
+    ] {
+        let raw = format!("<PAGE>{bos}<BLOCK>{kind}[1,2,3,4]<FORK>{body}{eos} \n");
+        let doc = parse(&raw);
+        assert_eq!(doc.pages.len(), 1);
+        assert_eq!(doc.pages[0].raw, raw.strip_prefix("<PAGE>").unwrap());
+        assert_eq!(doc.pages[0].blocks[0].content, body);
+        assert!(doc.diagnostics.is_empty());
+        for format in [ResultFormat::Markdown, ResultFormat::Text] {
+            assert!(!format_layout_document(&doc, format).unwrap().contains(eos));
+            assert!(!format_logical_document(&doc, format)
+                .unwrap()
+                .text
+                .contains(eos));
+        }
+    }
+    let literal = format!("Quoted \"{eos}\" and `{bos}`; <custom>keep</custom> <unknown");
+    // Even an unquoted EOS at an earlier block's end is not page framing.
+    let raw = format!(
+        "<PAGE><BLOCK>text[1,2,3,4]<FORK>{literal}\n{eos}<BLOCK>text[1,2,3,4]<FORK>tail{eos}"
+    );
+    let doc = parse(&raw);
+    assert_eq!(doc.pages[0].blocks[0].content, format!("{literal}\n{eos}"));
+    assert_eq!(doc.pages[0].blocks[1].content, "tail");
+    for format in [ResultFormat::Markdown, ResultFormat::Text] {
+        for text in [
+            format_layout_document(&doc, format).unwrap(),
+            format_logical_document(&doc, format).unwrap().text,
+        ] {
+            assert!(text.contains(&literal));
+            assert_eq!(text.matches(eos).count(), 2);
+        }
+    }
+    assert_eq!(parse(&format!("{bos}<PAGE>{eos}")).pages.len(), 1);
 }

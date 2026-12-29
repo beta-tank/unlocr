@@ -1,5 +1,57 @@
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
+use crate::planner::ProcessingPlan;
+use crate::server::ProtocolProfile;
+
+/// Inference strategy, independent of result format and output-file layout.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProcessingMode {
+    /// Select multi-page inference only for verified backend capabilities.
+    #[default]
+    Auto,
+    /// One joint request; fail rather than silently split or fall back.
+    Document,
+    /// Independent, non-overlapping, budgeted multi-page requests.
+    Windowed,
+    /// One independent request per source page (compatibility mode).
+    Pages,
+}
+
+impl ProcessingMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Document => "document",
+            Self::Windowed => "windowed",
+            Self::Pages => "pages",
+        }
+    }
+}
+
+impl std::str::FromStr for ProcessingMode {
+    type Err = Box<dyn std::error::Error>;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "document" => Ok(Self::Document),
+            "windowed" => Ok(Self::Windowed),
+            "pages" => Ok(Self::Pages),
+            other => Err(format!(
+                "unknown processing mode \"{other}\" (expected auto|document|windowed|pages)"
+            )
+            .into()),
+        }
+    }
+}
+
+pub fn parse_processing_mode(s: &str) -> crate::Res<ProcessingMode> {
+    s.parse()
+}
+
 /// OCR parameters expressed as plain fields, no clap. These mirror the CLI
 /// flags but are owned by the library so the Tauri host can construct them from
 /// frontend state.
@@ -8,8 +60,26 @@ pub struct OcrOptions {
     /// Quant tag (e.g. "Q8_0", "BF16", "AD-Q4_K"). Resolved by the caller, not a
     /// quality enum, so the lib has no opinion about the best/good/less tiers.
     pub quant: String,
-    /// Max tokens generated per page (caps runaway generation on dense pages).
+    /// Per-page output-token estimate; legacy `--max-tokens` alias. A window
+    /// reserves this many output tokens for each page, not once per document.
     pub max_tokens: u32,
+    pub processing_mode: ProcessingMode,
+    /// Upper bound on pages in a request, not a promise that they fit.
+    pub pages_per_request: Option<usize>,
+    /// Per-request output ceiling. The planner shrinks windows to preserve the
+    /// per-page estimate; it never silently clips that estimate to this limit.
+    pub max_output_tokens: Option<u32>,
+    /// Configured context ceiling (input + output + safety reserve). If the
+    /// backend cannot confirm it, the planner explicitly labels it an estimate.
+    pub context_size: u32,
+    /// Serialized request ceiling; planning estimates bytes before rasterizing,
+    /// and the executor must also validate actual base64/JSON payload bytes.
+    pub max_payload_bytes: usize,
+    /// Persist raw responses, structured document and resource manifest.
+    pub save_document: bool,
+    /// Explicit remote wire profile, never inferred from URL/model name. The
+    /// planner uses the actual backend capabilities, including on local runs.
+    pub remote_profile: ProtocolProfile,
     /// Rasterization DPI passed to pdftoppm. Ignored (documented no-op, not an
     /// error) when the input is a single recognized image file rather than a
     /// PDF -- pdftoppm never runs for that input, so there's no rasterization
@@ -96,6 +166,13 @@ impl Default for OcrOptions {
         OcrOptions {
             quant: "Q8_0".to_string(),
             max_tokens: 8000,
+            processing_mode: ProcessingMode::Auto,
+            pages_per_request: None,
+            max_output_tokens: None,
+            context_size: 32768,
+            max_payload_bytes: 64 * 1024 * 1024,
+            save_document: false,
+            remote_profile: ProtocolProfile::GenericOpenAi,
             dpi: 144,
             prompt: "Multi page parsing.".to_string(),
             result_format: ResultFormat::Markdown,
@@ -135,6 +212,31 @@ impl OcrOptions {
         }
         if self.max_tokens == 0 {
             return Err("max_tokens must be greater than 0".into());
+        }
+        if self.pages_per_request == Some(0) {
+            return Err("pages_per_request must be greater than 0".into());
+        }
+        if self.max_output_tokens == Some(0) {
+            return Err("max_output_tokens must be greater than 0".into());
+        }
+        if self.context_size == 0 {
+            return Err("context_size must be greater than 0".into());
+        }
+        if self.max_payload_bytes == 0 {
+            return Err("max_payload_bytes must be greater than 0".into());
+        }
+        if let Some(pages) = self.pages_per_request {
+            let pages = u32::try_from(pages)
+                .map_err(|_| "pages_per_request exceeds the supported u32 token budget")?;
+            pages
+                .checked_mul(self.max_tokens)
+                .ok_or("pages_per_request * max_tokens overflows the u32 output budget")?;
+            if self.processing_mode == ProcessingMode::Pages && pages != 1 {
+                return Err("pages mode requires pages_per_request to be 1 or unset".into());
+            }
+        }
+        if self.max_output_tokens.is_some_and(|n| n < self.max_tokens) {
+            return Err("max_output_tokens cannot be less than the max_tokens per-page estimate; lower max_tokens as well".into());
         }
         if self.image_max_tokens == Some(0) {
             return Err("image_max_tokens must be greater than 0".into());
@@ -253,6 +355,22 @@ pub fn parse_output_mode(s: &str) -> crate::Res<OutputMode> {
 /// without re-splitting the combined string on its `<!-- page N -->` delimiters.
 #[derive(Clone, Debug, Default)]
 pub struct OcrOutput {
+    /// Safe, canonical generation provenance shared by CLI and GUI bundles.
+    pub execution: Option<ExecutionMetadata>,
+    /// Container identity and original per-page inputs, never resource paths.
+    pub source: Option<crate::DocumentSource>,
+    /// Exact, unconverted assistant responses for each request/window. Unlike
+    /// raw_pages, these retain structural markers and cross-page context.
+    pub raw_responses: Vec<RequestRecord>,
+    pub document: Option<crate::layout::LayoutDocument>,
+    pub plan: Option<ProcessingPlan>,
+    pub completeness: Completeness,
+    pub stop_reason: Option<String>,
+    /// Counts refer to the selected source-page manifest, not PDF page numbers.
+    pub expected_pages: usize,
+    pub completed_pages: usize,
+    /// Persisted output/resource paths owned by this run.
+    pub artifacts: Vec<PathBuf>,
     /// Exact model responses, captured before conversion, with source page numbers.
     pub raw_pages: Vec<(usize, String)>,
     /// Owned PDF bytes; no references to the temporary rasterization directory.
@@ -270,10 +388,162 @@ pub struct OcrOutput {
     pub kept_images: Option<PathBuf>,
 }
 
+/// Reproduction inputs, not a claim of deterministic output or verified inference.
+/// Explicit fields keep passwords, endpoint URLs and API keys out of artifacts.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ExecutionMetadata {
+    pub version: u32,
+    pub application_version: String,
+    pub core_library: String,
+    pub client_os: String,
+    pub client_arch: String,
+    /// A caller-selected label only; never establishes a repository/pinned digest.
+    pub configured_quant: Option<String>,
+    pub prompt: String,
+    pub configured_dpi: u32,
+    pub rasterization_dpi: Option<u32>,
+    pub result_format: String,
+    pub requested_processing_mode: ProcessingMode,
+    pub pages_per_request: Option<usize>,
+    pub max_tokens_per_page: u32,
+    pub max_output_tokens_per_request: Option<u32>,
+    pub configured_context_size: u32,
+    pub max_payload_bytes: usize,
+    /// Original sampler choices, including inert choices on non-llama profiles.
+    pub configured_sampling: SamplingSettings,
+    pub capabilities: crate::server::BackendCapabilities,
+    pub backend: crate::server::BackendProvenance,
+    /// Dispatched requests only, after any actual-payload window splitting.
+    pub windows: Vec<WindowGeneration>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WindowGeneration {
+    pub window_index: usize,
+    pub source_pages: Vec<usize>,
+    pub max_output_tokens: u32,
+    /// Effective wire values; null means the adapter cannot establish them.
+    /// Unlisted sampler defaults remain unknown on the serving engine.
+    pub parameters: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SamplingSettings {
+    pub temperature: Option<f32>,
+    pub repeat_penalty: Option<f32>,
+    pub dry_multiplier: Option<f32>,
+    pub dry_base: Option<f32>,
+    pub dry_allowed_length: Option<u32>,
+    pub dry_penalty_last_n: Option<i32>,
+}
+
+impl OcrOptions {
+    pub(crate) fn generation(&self, max_output_tokens: u32) -> crate::server::GenerationOptions {
+        crate::server::GenerationOptions {
+            max_output_tokens,
+            temperature: self.temperature,
+            repeat_penalty: self.repeat_penalty,
+            dry_multiplier: self.dry_multiplier,
+            dry_base: self.dry_base,
+            dry_allowed_length: self.dry_allowed_length,
+            dry_penalty_last_n: self.dry_penalty_last_n,
+        }
+    }
+
+    pub(crate) fn execution_metadata(
+        &self,
+        capabilities: crate::server::BackendCapabilities,
+        backend: crate::server::BackendProvenance,
+        rasterized: bool,
+    ) -> ExecutionMetadata {
+        ExecutionMetadata {
+            version: 1,
+            application_version: env!("CARGO_PKG_VERSION").into(),
+            core_library: concat!(env!("CARGO_PKG_NAME"), "@", env!("CARGO_PKG_VERSION")).into(),
+            client_os: std::env::consts::OS.into(),
+            client_arch: std::env::consts::ARCH.into(),
+            configured_quant: Some(self.quant.clone()),
+            prompt: self.prompt.clone(),
+            configured_dpi: self.dpi,
+            rasterization_dpi: rasterized.then_some(self.dpi),
+            result_format: match self.result_format {
+                ResultFormat::Markdown => "markdown",
+                ResultFormat::Text => "text",
+                ResultFormat::Raw => "raw",
+            }
+            .into(),
+            requested_processing_mode: self.processing_mode,
+            pages_per_request: self.pages_per_request,
+            max_tokens_per_page: self.max_tokens,
+            max_output_tokens_per_request: self.max_output_tokens,
+            configured_context_size: self.context_size,
+            max_payload_bytes: self.max_payload_bytes,
+            configured_sampling: SamplingSettings {
+                temperature: self.temperature,
+                repeat_penalty: self.repeat_penalty,
+                dry_multiplier: self.dry_multiplier,
+                dry_base: self.dry_base,
+                dry_allowed_length: self.dry_allowed_length,
+                dry_penalty_last_n: self.dry_penalty_last_n,
+            },
+            capabilities,
+            backend,
+            windows: Vec::new(),
+        }
+    }
+}
+
+/// Request-level provenance. Window indices are zero-based; source pages are
+/// real, one-based page numbers in wire order. `raw` is never postprocessed.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RequestRecord {
+    pub window_index: usize,
+    pub source_pages: Vec<usize>,
+    pub raw: String,
+    pub finish_reason: Option<String>,
+    pub usage: Option<serde_json::Value>,
+    pub complete: bool,
+    pub stop_reason: Option<String>,
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Completeness {
+    /// Default preserves the status of legacy successful output constructors.
+    #[default]
+    Complete,
+    Incomplete,
+    Failed,
+}
+
 /// Progress events the OCR pipeline emits so a UI (or the CLI's println) can
-/// subscribe to download + per-page stages. Kept allocation-free and serializable.
+/// subscribe to download, planning, request and per-page stages.
 #[derive(Clone, Debug)]
 pub enum Progress {
+    Plan {
+        plan: ProcessingPlan,
+    },
+    /// `index` is zero-based, `total` is the number of planned requests.
+    WindowStarted {
+        index: usize,
+        total: usize,
+        source_pages: Vec<usize>,
+    },
+    /// `completed` counts finished requests, independently of their index.
+    WindowCompleted {
+        index: usize,
+        completed: usize,
+        total: usize,
+    },
+    /// `source_page` is one-based; completed/total count this run's selection.
+    PageCompleted {
+        source_page: usize,
+        completed: usize,
+        total: usize,
+    },
+    Incomplete {
+        reason: String,
+    },
     /// Model/projector download underway. `pct` is 0..=100. `done`/`total` are the
     /// byte counts (total = 0 when the server omits Content-Length) so a UI can show
     /// size and compute transfer speed from successive events.
@@ -284,12 +554,17 @@ pub enum Progress {
         total: u64,
     },
     /// Server became healthy on this port.
-    ServerReady { port: u16 },
+    ServerReady {
+        port: u16,
+    },
     /// One page rasterized+OCR'd. `page` is the real 1-based page number
     /// (accounts for a `--pages` offset), `total` is the number of pages being
     /// processed THIS run (the rendered subset size, not the document's page
     /// count: with `--pages 5-10` on a 100-page PDF, `total` is 6).
-    Page { page: usize, total: usize },
+    Page {
+        page: usize,
+        total: usize,
+    },
     /// One page rasterized (PDF->PNG) so far, fired while `pdftoppm` is still
     /// running and before any OCR starts. `page` is the real 1-based page
     /// number (accounts for a `--pages` offset). `total` is `Some` when the
@@ -297,20 +572,29 @@ pub enum Progress {
     /// a best-effort `pdfinfo` probe for the whole-document case); `None` when
     /// neither is available, in which case a UI shows a running count with no
     /// denominator.
-    Rasterizing { page: usize, total: Option<usize> },
+    Rasterizing {
+        page: usize,
+        total: Option<usize>,
+    },
     /// Optional layout PDF rendering, after recognition. Starts at zero and
     /// advances after each rendered page. Counts refer to this run's selected
     /// pages, not source page numbers. Completion here precedes PDF serialization
     /// and the caller's output-file writes; it is not a terminal job event.
-    PdfRendering { completed: usize, total: usize },
+    PdfRendering {
+        completed: usize,
+        total: usize,
+    },
     /// One streaming token chunk emitted during OCR of a page. `page` is 1-based.
     /// The GUI appends `chunk` to the live transcript; the CLI may ignore it.
-    PartialText { page: usize, chunk: String },
-    /// A page's generation hit `max_tokens` without a natural stop
-    /// (`finish_reason == "length"`), the strongest available signal that the
-    /// model fell into a repetition/hallucination loop rather than finishing
-    /// cleanly (see the README "Repetition loops" limitation). The page's text
-    /// is still written; this only flags it as likely-garbage so a caller can
-    /// warn instead of silently trusting it. `page` is 1-based.
-    Truncated { page: usize },
+    PartialText {
+        page: usize,
+        chunk: String,
+    },
+    /// A request hit its output limit (`finish_reason == "length"`). `page` is
+    /// the one-based source page open at truncation. A joint request's global
+    /// budget can run out on legitimate content; this does not establish a
+    /// repetition loop or imply that the final page completed.
+    Truncated {
+        page: usize,
+    },
 }

@@ -1,0 +1,18 @@
+{
+  "method": "POST",
+  "route": "/tokenize",
+  "request_bytes": 99,
+  "request_sha256": "f9a2b0f8674e3a5009152dc509dd2a2b4aa318885a9c328971106a709c3237bb",
+  "authenticated": false,
+  "response_headers": {
+    "Server": "llama.cpp",
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": "44"
+  },
+  "http_status": 200,
+  "capture": "HTTP entity body bytes, transfer framing removed by stdlib; SSE framing retained",
+  "headers_seconds": 0.00023730899920337833,
+  "elapsed_seconds": 0.0002708510000957176,
+  "response_bytes": 44,
+  "response_sha256": "ffcdc729a2677b1e36020691f533466a6ebbd524a55ec58874db5b83ec74d6ec"
+}

@@ -315,7 +315,12 @@ export function wireModelBar(ui) {
         if (statusText) statusText.textContent = tr("model.unavailableOutside");
         return;
       }
-      const loadOptions = readLoadOptions();
+      let loadOptions;
+      try { loadOptions = readLoadOptions(); }
+      catch (error) {
+        if (statusText) statusText.textContent = String(error.message || error);
+        return;
+      }
       ++statusRevision; // Ignore a status poll begun before this load request.
       loadBtn.disabled = true;
       if (unloadBtn) unloadBtn.disabled = true;

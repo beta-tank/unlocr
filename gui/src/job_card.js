@@ -1,6 +1,7 @@
 import { requireTauri } from "./tauri.js";
 import { jobBaseName, formatEpoch } from "./paths.js";
 import { renderOcrArtifacts } from "./ocr_artifacts.js";
+import { describePlan } from "./document_progress.js";
 
 // EH-0013 bite 2: i18n hook. Named `tr` -- `t` is the Tauri handle in openInReview.
 const tr = (window.unlocrI18n && window.unlocrI18n.t) || ((k) => k);
@@ -16,7 +17,7 @@ const tr = (window.unlocrI18n && window.unlocrI18n.t) || ((k) => k);
  *  `buttons`    the rail button NodeList (to update is-active + titlebar). */
 export async function openInReview(outputPath, mdPane, buttons, job) {
   if (!outputPath) return;
-  renderOcrArtifacts(document.getElementById("ocrArtifacts"), job?.artifacts, job?.warnings, job?.inputPath);
+  renderOcrArtifacts(document.getElementById("ocrArtifacts"), job?.artifacts, job?.warnings, job?.inputPath, job?.options?.effectiveConfig);
   // Switch to the review view — mirror what wireRail does on a click.
   const screenTitle = document.getElementById("screenTitle");
   if (buttons) {
@@ -87,7 +88,11 @@ export function openRunInfo(job) {
   addRow(tr("runinfo.input"), job && job.inputPath);
   addRow(tr("runinfo.status"), tr("status." + ((job && job.status) || "queued")));
   addRow(tr("runinfo.output"), job && job.outputPath);
-  if (job && job.status === "failed") addRow(tr("runinfo.error"), job.error);
+  if (job && ["failed", "incomplete"].includes(job.status)) addRow(tr("runinfo.error"), job.error);
+  const config = opts.effectiveConfig;
+  addRow(tr("opts.processingMode"), config?.requestedProcessingMode || config?.processingMode || tr("run.legacyMode"));
+  addRow(tr("run.planTitle"), describePlan(config?.plan));
+  if (config?.completeness) addRow(tr("runinfo.completeness"), `${config.completeness}: ${config.completedPages}/${config.expectedPages}`);
   addRow(tr("runinfo.pages"), job && job.pageCount);
   addRow(tr("runinfo.duration"), fmtDuration(job && job.durationMs));
   addRow(tr("runinfo.backend"), job && job.backend);
@@ -101,7 +106,18 @@ export function openRunInfo(job) {
   const artifacts = document.createElement("div");
   artifacts.className = "ocr-artifacts ocr-artifacts--history";
   body.appendChild(artifacts);
-  renderOcrArtifacts(artifacts, job?.artifacts, job?.warnings, job?.inputPath);
+  renderOcrArtifacts(artifacts, job?.artifacts, job?.warnings, job?.inputPath, config);
+  if (config) {
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = tr("runinfo.effectiveConfig");
+    const snapshot = document.createElement("pre");
+    snapshot.className = "run-config-snapshot";
+    snapshot.tabIndex = 0;
+    snapshot.textContent = JSON.stringify(config, null, 2);
+    details.append(summary, snapshot);
+    body.appendChild(details);
+  }
   dlg.showModal();
 }
 
@@ -167,7 +183,7 @@ export function renderJobCard(job, mdPane, railButtons, actions) {
   // Detail line: output path for done, error for failed, nothing otherwise.
   const detail = document.createElement("p");
   detail.className = "job-card__detail";
-  if (status === "failed" && job && job.error) {
+  if (["failed", "incomplete"].includes(status) && job && job.error) {
     detail.classList.add("job-card__error");
     detail.textContent = String(job.error);
   } else if (job && job.outputPath) {
@@ -202,7 +218,7 @@ export function renderJobCard(job, mdPane, railButtons, actions) {
   // on-disk output. Only the Library grid passes mdPane + railButtons; Board cards
   // are intentionally inert (the Board is a status board, not a content browser).
   const outputPath = job && job.outputPath;
-  if (mdPane && railButtons && status === "done" && outputPath && /\.md$/i.test(outputPath)) {
+  if (mdPane && railButtons && ["done", "incomplete"].includes(status) && outputPath && /\.md$/i.test(outputPath)) {
     card.classList.add("job-card--openable");
     card.title = tr("job.clickToOpen");
     card.style.cursor = "pointer";

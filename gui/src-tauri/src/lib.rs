@@ -206,6 +206,7 @@ pub fn run() {
         .manage(cmd_layout::LayoutState::default())
         .invoke_handler(tauri::generate_handler![
             cmd_layout::layout_pick,
+            cmd_layout::layout_import_artifact,
             cmd_layout::layout_export,
             cmd_layout::layout_cancel,
             cmd_layout::layout_open_output,

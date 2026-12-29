@@ -4,6 +4,8 @@
 // the result to the ui (Run gate) and the file-rail pipeline stages.
 
 import { requireTauri } from "./tauri.js";
+import { describePlan } from "./document_progress.js";
+const tr = (key, values) => window.unlocrI18n?.t?.(key, values) || key;
 
 /** Run preflight on load. EH-0004 turns this into a GATE: if a required tool
  *  (llama-server or pdftoppm) is missing (report.ok === false), the Run button
@@ -51,6 +53,40 @@ export async function preflightOnLoad(ui, rail) {
 export async function subscribeOcrEvents(ui) {
   const t = requireTauri();
   const handlers = [];
+  let completedPages = 0;
+  let selectedTotal = 0;
+  let streamingPage = null;
+  handlers.push(["ocr://plan", (e) => {
+    // The core can revise later windows after measuring actual encoded bytes.
+    // Completed earlier windows remain completed when that revised plan arrives.
+    selectedTotal = e.payload.windows.reduce((n, w) => n + w.source_pages.length, 0);
+    streamingPage = null;
+    ui.setPlan?.(describePlan(e.payload));
+    ui.appendNote(describePlan(e.payload), "placeholder");
+  }]);
+  handlers.push(["ocr://window-started", (e) => {
+    const { index, total, sourcePages } = e.payload;
+    streamingPage = null;
+    ui.setStatus(tr("run.windowStarted", { index: index + 1, total, pages: sourcePages.join(", "), completed: completedPages }));
+  }]);
+  handlers.push(["ocr://window-completed", (e) => {
+    ui.setStatus(tr("run.windowCompleted", e.payload));
+  }]);
+  handlers.push(["ocr://page-completed", (e) => {
+    completedPages = e.payload.completed;
+    ui.showProgress(true);
+    ui.setStatus(tr("run.pageCompleted", e.payload));
+  }]);
+  handlers.push(["ocr://incomplete-warning", (e) => {
+    ui.setStatus(tr("run.savingIncomplete", e.payload));
+  }]);
+  handlers.push(["ocr://incomplete", (e) => {
+    const payload = e.payload || {};
+    ui.clearPartial();
+    ui.renderMarkdown(payload.markdown || "");
+    ui.setStatus(tr("run.incompleteStatus", payload));
+    ui.appendNote(tr("run.incompleteStatus", payload), "placeholder");
+  }]);
 
   // Model/projector download: 0..=100 pct. Bar stays indeterminate-looking until
   // page work begins (download pct is informational, not the page bar).
@@ -91,7 +127,7 @@ export async function subscribeOcrEvents(ui) {
     (e) => {
       const { page, total } = e.payload || {};
       ui.showProgress(true);
-      ui.setStatus(total ? `rasterizing page ${page}/${total}` : `rasterizing page ${page}`);
+      ui.setStatus(tr("run.preparingSource", { page, total: total ?? "?" }));
     },
   ]);
 
@@ -101,7 +137,7 @@ export async function subscribeOcrEvents(ui) {
     (e) => {
       const { page, total } = e.payload || {};
       ui.showProgress(true);
-      ui.setStatus(`OCR page ${page}/${total > 0 ? total : "?"}`);
+      ui.setStatus(tr("run.sourceStarted", { page, completed: completedPages, total: total || "?" }));
     },
   ]);
 
@@ -113,15 +149,16 @@ export async function subscribeOcrEvents(ui) {
     "ocr://partial-text",
     (e) => {
       const { page, chunk } = e.payload || {};
+      if (chunk && streamingPage !== page) {
+        streamingPage = page;
+        ui.setStatus(tr("run.recognizingSource", { page, completed: completedPages, total: selectedTotal || "?" }));
+      }
       ui.appendPartial(page, chunk);
     },
   ]);
 
-  // Page hit max_tokens without a natural stop. Flag it rather than let the
-  // streamed/assembled text be trusted silently as real transcription. isLocal
-  // gates the GGUF-quant repetition-loop framing (see README "Repetition
-  // loops"): a remote/full-precision backend hitting the same signal is more
-  // likely just a legitimately dense page, not a known quant failure mode.
+  // Request reached its output ceiling. A document/window limit does not
+  // diagnose a repetition loop on one physical page.
   handlers.push([
     "ocr://page-truncated",
     (e) => {

@@ -14,6 +14,7 @@ import {
   floatOrNull,
   floatOrNullMin0,
   intMinNeg1,
+  optionalInteger,
   setVal,
 } from "./options.js";
 
@@ -34,7 +35,7 @@ let saveChain = Promise.resolve();
 
 const LOCAL_FIELDS = ["defaultQuant", "llamaBin", "modelFile", "mmprojFile", "visionMode", "imageMaxTokens", "chatTemplate",
   "repetitionProfile", "repeatPenalty", "dryMultiplier", "dryBase", "dryAllowedLength", "dryPenaltyLastN", "antiLoop"];
-const REMOTE_FIELDS = ["remoteBaseUrl", "remoteModel"];
+const REMOTE_FIELDS = ["remoteBaseUrl", "remoteModel", "remoteProfile", "sglangProcessor", "sglangRevision", "sglangCropMode", "sglangMaxPageTokens"];
 const SHARED_PROFILE_FIELDS = ["temperature", "defaultMaxTokens", "defaultPrompt"];
 const SETTINGS_MIRRORS = { mode: "setMode", defaultQuant: "setQuant", defaultDpi: "setDpi",
   defaultMaxTokens: "setMaxTokens", defaultPrompt: "setPrompt", remoteBaseUrl: "setRemoteUrl",
@@ -47,7 +48,11 @@ export function syncSettingsMirrors(s, keys) {
 /** Restore only the connection profile, clearing nullable overrides as well. */
 export function applyConnectionProfile(s) {
   const fields = [...(s.mode === "remote" ? REMOTE_FIELDS : LOCAL_FIELDS), ...SHARED_PROFILE_FIELDS];
-  SYNCED_FIELDS.filter(([, key]) => fields.includes(key)).forEach(([id, key]) => setVal(id, s[key] ?? ""));
+  SYNCED_FIELDS.filter(([, key]) => fields.includes(key)).forEach(([id, key]) => {
+    const el = document.getElementById(id);
+    if (el?.type === "checkbox") el.checked = !!s[key];
+    else setVal(id, s[key] ?? (key === "remoteProfile" ? "generic_open_ai" : ""));
+  });
   setVal("optPrompt", s.defaultPrompt ?? "");
   if (s.mode !== "remote") {
     setVal("setLlamaBin", s.llamaBin ?? "");
@@ -122,6 +127,15 @@ export function patchSettings(t, buildOverrides, errLabel) {
 // the restore-on-load loop below and AUTO_SAVE_CHANGE_IDS, so a new control only
 // needs one entry instead of two independently-maintained lists.
 const SYNCED_FIELDS = [
+  ["optProcessingMode", "processingMode"],
+  ["optPagesPerRequest", "pagesPerRequest"],
+  ["optMaxOutputTokens", "maxOutputTokens"],
+  ["optSaveDocument", "saveDocument"],
+  ["remoteProfile", "remoteProfile"],
+  ["sglangProcessor", "sglangProcessor"],
+  ["sglangRevision", "sglangRevision"],
+  ["sglangCropMode", "sglangCropMode"],
+  ["sglangMaxPageTokens", "sglangMaxPageTokens"],
   ["optQuant", "defaultQuant"],
   ["optDpi", "defaultDpi"],
   ["optMaxTokens", "defaultMaxTokens"],
@@ -172,7 +186,7 @@ export function applySettingsToControls(s) {
   SYNCED_FIELDS.forEach(([id, key]) => {
     const el = document.getElementById(id);
     if (el?.type === "checkbox") el.checked = !!s[key];
-    else setVal(id, s[key] ?? "");
+    else setVal(id, s[key] ?? ({ processingMode: "auto", remoteProfile: "generic_open_ai" }[key] ?? ""));
   });
   const keepImagesEl = document.getElementById("optKeepImages");
   if (keepImagesEl && s.keepImages != null) keepImagesEl.checked = !!s.keepImages;
@@ -376,7 +390,10 @@ export function wireAutoSaveEngineOptions() {
     else if (["temperature", "dryMultiplier"].includes(key)) captured = floatOrNullMin0(el);
     else if (["repeatPenalty", "dryBase"].includes(key)) captured = floatOrNull(el);
     else if (key === "dryPenaltyLastN") captured = intMinNeg1(el, null);
-    else if (["antiLoop", "keepImages", "saveLayoutPdf"].includes(key)) captured = !!el?.checked;
+    else if (["antiLoop", "keepImages", "saveLayoutPdf", "saveDocument", "sglangCropMode"].includes(key)) captured = !!el?.checked;
+    else if (["pagesPerRequest", "maxOutputTokens", "sglangMaxPageTokens"].includes(key)) {
+      try { captured = optionalInteger(el); } catch (error) { console.error("[settings] invalid integer", error); return; }
+    }
     else if (["modelFile", "mmprojFile"].includes(key)) captured = pickedGguf(id);
     const result = await patchSettings(
       t,

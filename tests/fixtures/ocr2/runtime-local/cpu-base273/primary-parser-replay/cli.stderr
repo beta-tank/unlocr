@@ -1,0 +1,1 @@
+warning: remote endpoint mode requires compatible Unlimited-OCR-2 server/model support; reachability does not verify inference. Protocol profile: PinnedLlama.

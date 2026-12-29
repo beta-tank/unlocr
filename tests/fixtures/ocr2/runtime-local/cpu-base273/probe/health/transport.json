@@ -1,0 +1,18 @@
+{
+  "method": "GET",
+  "route": "/health",
+  "request_bytes": 0,
+  "request_sha256": null,
+  "authenticated": false,
+  "response_headers": {
+    "Server": "llama.cpp",
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": "15"
+  },
+  "http_status": 200,
+  "capture": "HTTP entity body bytes, transfer framing removed by stdlib; SSE framing retained",
+  "headers_seconds": 0.0016049160003603902,
+  "elapsed_seconds": 0.0016726190006011166,
+  "response_bytes": 15,
+  "response_sha256": "a29ee2b15c494311c52521766e44af56a3ad2248e7a8ab465e5206463c13d288"
+}

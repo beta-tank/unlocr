@@ -488,7 +488,8 @@ fn preview_cache_dir_is_deterministic_and_dpi_keyed() {
 ///   2. Create a Server::for_test(port) pointing at it (dummy child, real port).
 ///   3. Rasterize a two-page fixture PDF via pdftoppm (skip on hosts without it).
 ///   4. Run ocr_pages and capture every Progress event in order.
-///   5. Assert: exactly 2 Page events, page numbers 1 then 2, total always 2.
+///   5. Assert: planning, ordered request/page starts and completions, and two
+///      completed physical pages with real source numbers and total always 2.
 ///
 /// This proves: listeners would receive events in the correct state order
 /// (download events are emitted by model::ensure_with_progress before
@@ -536,6 +537,7 @@ fn ocr_state_sequence_ordering() {
     // OcrOutput.pages must mirror the combined string: one entry per page,
     // each carrying the real 1-based page number (not the loop index).
     let out = result.unwrap();
+    assert_complete_output(&out, &[1, 2]);
     assert_eq!(
         out.pages.len(),
         2,
@@ -575,24 +577,59 @@ fn ocr_state_sequence_ordering() {
         (2, 2),
         "second event should be Page{{page:2, total:2}}"
     );
-    // ocr_pages emits Rasterizing (pdftoppm poll ticks, best-effort and
-    // possibly zero of them for a fixture this small/fast) plus Page and
-    // PartialText (streamed OCR text). The stub replies with a plain JSON
-    // completion (no SSE framing); ocr_via_stream's non-streaming fallback
-    // delivers that text via on_token, so we expect one PartialText per page
-    // carrying the stub's content. No other variant.
-    for ev in &events {
-        assert!(
-            matches!(
-                ev,
-                Progress::Rasterizing { .. }
-                    | Progress::Page { .. }
-                    | Progress::PartialText { .. }
-                    | Progress::Truncated { .. }
-            ),
-            "ocr_pages emitted unexpected event variant: {ev:?}"
-        );
-    }
+    // Raster poll ticks may vary. The remaining sequence must prove completion,
+    // not merely the arrival of provisional text. JSON fallback emits one chunk
+    // per page, and Auto uses independent Pages requests for this unverified engine.
+    let labels: Vec<_> = events
+        .iter()
+        .filter(|event| !matches!(event, Progress::Rasterizing { .. }))
+        .map(progress_label)
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "plan",
+            "window_started",
+            "page",
+            "partial_text",
+            "page_completed",
+            "window_completed",
+            "window_started",
+            "page",
+            "partial_text",
+            "page_completed",
+            "window_completed",
+        ],
+        "unexpected state sequence: {events:?}"
+    );
+    let plan = out.plan.as_ref().unwrap();
+    assert_eq!(plan.effective, ProcessingMode::Pages);
+    assert!(!plan.verified);
+    let windows: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Progress::WindowStarted {
+                index,
+                total,
+                source_pages,
+            } => Some((*index, *total, source_pages.as_slice())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(windows, [(0, 2, &[1][..]), (1, 2, &[2][..])]);
+    let completed_windows: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Progress::WindowCompleted {
+                index,
+                completed,
+                total,
+            } => Some((*index, *completed, *total)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completed_windows, [(0, 1, 2), (1, 2, 2)]);
+    assert_eq!(completed_page_events(&events), [(1, 1, 2), (2, 2, 2)]);
     let partials: Vec<(usize, &str)> = events
         .iter()
         .filter_map(|e| match e {
@@ -760,10 +797,8 @@ fn ocr_pages_emits_truncated_on_finish_reason_length() {
     assert_eq!(out.pages[0].1, "# page text");
 }
 
-/// A `should_cancel` that is true on entry aborts before OCRing any page: no Page
-/// events, and an Err the GUI's run_ocr remaps to "stopped". Guards the page-loop
-/// cancellation check that makes Stop responsive (esp. for the remote backend,
-/// which has no llama-server pid to kill).
+/// Cancellation on entry returns an empty failed checkpoint, before planning,
+/// rasterization or inference. It must never imply a completed document.
 #[test]
 fn ocr_pages_aborts_when_cancelled() {
     if std::process::Command::new("pdftoppm")
@@ -795,14 +830,25 @@ fn ocr_pages_aborts_when_cancelled() {
         &|| true,
     );
 
-    assert!(
-        result.is_err(),
-        "cancelled run must return Err, got {result:?}"
-    );
-    assert!(
-        !events.iter().any(|e| matches!(e, Progress::Page { .. })),
-        "no page should be OCR'd when cancelled on entry: {events:?}"
-    );
+    let out = result.expect("cancellation must return a checkpoint");
+    assert_eq!(out.completeness, Completeness::Failed);
+    assert_eq!(out.stop_reason.as_deref(), Some("cancelled"));
+    assert_eq!((out.completed_pages, out.expected_pages), (0, 0));
+    assert!(out.plan.is_none(), "cancel before discovering source pages");
+    assert!(out.document.is_none());
+    assert!(out.raw_responses.is_empty());
+    assert!(out.raw_pages.is_empty());
+    assert!(out.pages.is_empty());
+    assert!(out.combined.is_empty());
+    assert!(out.kept_images.is_none(), "no resources were prepared");
+    assert!(out.layout_pdf.is_none());
+    assert!(out.pdf_diagnostics.is_empty());
+    assert!(out.artifacts.is_empty());
+    assert_eq!(events.len(), 1, "no work may start: {events:?}");
+    assert!(matches!(
+        &events[0],
+        Progress::Incomplete { reason } if reason == "cancelled"
+    ));
 }
 
 /// End-to-end through the real rasterize+request loop: layout-annotated model
@@ -926,6 +972,7 @@ fn optional_layout_pdf_preserves_raw_and_works_with_every_primary_format_and_mod
             &|| false,
         )
         .unwrap();
+        assert_complete_output(&out, &[1]);
         assert_eq!(out.raw_pages, vec![(1, raw.into())]);
         assert_eq!(out.pages[0].1, format_result(raw, format).trim());
         assert!(
@@ -944,6 +991,7 @@ fn optional_layout_pdf_preserves_raw_and_works_with_every_primary_format_and_mod
         for mode in [OutputMode::Single, OutputMode::Pages, OutputMode::Both] {
             let dest = tempfile::tempdir().unwrap();
             let primary = write_markdown_output(mode, dest.path(), None, "scan", &out).unwrap();
+            assert_eq!(primary.len(), if mode == OutputMode::Both { 2 } else { 1 });
             assert!(primary.iter().all(|p| p.extension().unwrap() == "md"));
             crate::pdf_export::write_pdf_bytes(&dest.path().join("scan.ocr.pdf"), bytes, &|| false)
                 .unwrap();
@@ -956,6 +1004,16 @@ fn optional_layout_pdf_preserves_raw_and_works_with_every_primary_format_and_mod
                 }
                 .as_str()
             );
+            if mode == OutputMode::Both {
+                assert_eq!(
+                    std::fs::read_to_string(&primary[1]).unwrap(),
+                    out.pages[0].1
+                );
+            }
+            assert_eq!(
+                std::fs::read(dest.path().join("scan.ocr.pdf")).unwrap(),
+                *bytes
+            );
         }
     }
 }
@@ -966,36 +1024,117 @@ fn optional_layout_pdf_failure_never_discards_primary_or_raw() {
     let input = root.path().join("broken.png");
     // Enough for the existing OCR sniff, deliberately invalid for PDF resources.
     std::fs::write(&input, b"\x89PNG\r\n\x1a\n").unwrap();
-    let raw = "<PAGE><BLOCK>text[10,10,900,900]<FORK>Keep this text";
-    let srv = server::Server::for_test(spawn_stub_ocr_server_with(raw)).unwrap();
-    let out = ocr_pages(
-        &srv,
-        Path::new("/unused"),
-        &input,
-        &OcrOptions {
-            save_layout_pdf: true,
-            ..Default::default()
-        },
-        &mut |_| {},
-        &|| false,
-    )
-    .unwrap();
-    assert!(out.combined.contains("Keep this text"));
-    assert_eq!(out.raw_pages[0].1, raw);
-    assert!(out.layout_pdf.is_none());
-    assert_eq!(out.pdf_diagnostics[0].code, "pdf_export_failed");
-    assert!(out.kept_images.is_none());
-    assert_eq!(
-        write_markdown_output(OutputMode::Single, root.path(), None, "saved", &out)
-            .unwrap()
-            .len(),
-        1
-    );
+    for ambiguous in [false, true] {
+        let mut raw = "<PAGE><BLOCK>text[10,10,900,900]<FORK>Keep this text".to_string();
+        if ambiguous {
+            raw.push_str("<PAGE><BLOCK>text[10,10,900,900]<FORK>Unmapped extra page");
+        }
+        for result_format in [
+            ResultFormat::Markdown,
+            ResultFormat::Text,
+            ResultFormat::Raw,
+        ] {
+            let srv = server::Server::for_test(spawn_stub_ocr_server_with(&raw)).unwrap();
+            let mut events = Vec::new();
+            let out = ocr_pages(
+                &srv,
+                Path::new("/unused"),
+                &input,
+                &OcrOptions {
+                    save_layout_pdf: true,
+                    result_format,
+                    ..Default::default()
+                },
+                &mut |event| events.push(event),
+                &|| false,
+            )
+            .unwrap();
+            assert_eq!(out.raw_responses.len(), 1);
+            let record = &out.raw_responses[0];
+            assert_eq!(record.window_index, 0);
+            assert_eq!(record.source_pages, [1]);
+            assert_eq!(record.raw, raw, "exact request response must survive");
+            assert_eq!(record.finish_reason.as_deref(), Some("stop"));
+            assert_eq!(out.expected_pages, 1);
+            assert!(out.layout_pdf.is_none());
+            assert!(out.kept_images.is_none());
+            assert!(out.artifacts.is_empty());
+            if ambiguous {
+                let reason = "page_marker_mismatch: expected 1 <PAGE> markers, received 2";
+                assert_eq!(out.completeness, Completeness::Failed);
+                assert_eq!(out.completed_pages, 0);
+                assert_eq!(out.stop_reason.as_deref(), Some(reason));
+                assert!(!record.complete);
+                assert_eq!(record.stop_reason.as_deref(), Some(reason));
+                // Provisional text is not evidence for assigning either response
+                // page to the single source image or exporting a physical PDF.
+                assert!(out.raw_pages.is_empty());
+                assert!(out.pages.is_empty());
+                let document = out.document.as_ref().unwrap();
+                assert!(document.pages.is_empty());
+                assert!(document
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == "page_marker_mismatch"));
+                assert!(completed_page_events(&events).is_empty());
+                assert!(!events.iter().any(|event| matches!(
+                    event,
+                    Progress::PdfRendering { .. } | Progress::WindowCompleted { .. }
+                )));
+                assert!(
+                    matches!(events.last(), Some(Progress::Incomplete { reason: r }) if r == reason)
+                );
+                assert!(out.pdf_diagnostics.is_empty(), "no mapped page to export");
+                assert_eq!(
+                    out.combined,
+                    if result_format == ResultFormat::Raw {
+                        &raw
+                    } else {
+                        ""
+                    }
+                );
+            } else {
+                // A PDF-only failure must leave successful recognition intact.
+                assert_complete_output(&out, &[1]);
+                assert_eq!(out.raw_pages, [(1, raw.clone())]);
+                assert_eq!(out.pages, [(1, format_result(&raw, result_format))]);
+                assert!(out.combined.contains("Keep this text"));
+                assert_eq!(completed_page_events(&events), [(1, 1, 1)]);
+                assert_eq!(out.pdf_diagnostics.len(), 1);
+                assert_eq!(out.pdf_diagnostics[0].code, "pdf_export_failed");
+                assert!(!events
+                    .iter()
+                    .any(|event| matches!(event, Progress::Incomplete { .. })));
+            }
+            for mode in [OutputMode::Single, OutputMode::Pages, OutputMode::Both] {
+                let dest = tempfile::tempdir().unwrap();
+                let written =
+                    write_markdown_output(mode, dest.path(), None, "saved", &out).unwrap();
+                let combined_count = usize::from(mode != OutputMode::Pages);
+                let page_count = if mode == OutputMode::Single {
+                    0
+                } else {
+                    out.pages.len()
+                };
+                assert_eq!(written.len(), combined_count + page_count);
+                if combined_count == 1 {
+                    assert_eq!(std::fs::read_to_string(&written[0]).unwrap(), out.combined);
+                }
+                for (path, (_, text)) in written[combined_count..].iter().zip(&out.pages) {
+                    assert_eq!(std::fs::read_to_string(path).unwrap(), *text);
+                }
+                if ambiguous {
+                    assert!(!dest.path().join("saved/page-01.md").exists());
+                    assert!(!dest.path().join("saved/page-02.md").exists());
+                }
+            }
+        }
+    }
 }
 
 #[test]
 fn optional_layout_pdf_page_range_uses_selected_source_dimensions() {
-    if preflight::locate("pdftoppm").is_none() {
+    if preflight::locate("pdftoppm").is_none() || preflight::locate("pdfinfo").is_none() {
         return;
     }
     let root = tempfile::tempdir().unwrap();
@@ -1006,6 +1145,7 @@ fn optional_layout_pdf_page_range_uses_selected_source_dimensions() {
     crate::pdf_export::export_pdf(&doc, &input, &|| false, &mut |_, _| {}).unwrap();
     let raw = "<PAGE><BLOCK>text[50,50,950,950]<FORK>Selected page";
     let srv = server::Server::for_test(spawn_stub_ocr_server_with(raw)).unwrap();
+    let mut events = Vec::new();
     let out = ocr_pages(
         &srv,
         Path::new("pdftoppm"),
@@ -1015,18 +1155,23 @@ fn optional_layout_pdf_page_range_uses_selected_source_dimensions() {
             pages: Some((2, Some(2))),
             ..Default::default()
         },
-        &mut |_| {},
+        &mut |event| events.push(event),
         &|| false,
     )
     .unwrap();
+    assert_complete_output(&out, &[2]);
     assert_eq!(out.raw_pages, vec![(2, raw.into())]);
     assert_eq!(out.pages[0].0, 2);
+    assert_eq!(completed_page_events(&events), [(2, 1, 1)]);
+    let page = &out.document.as_ref().unwrap().pages[0];
+    assert_eq!((page.width_pt, page.height_pt), (500.0, 300.0));
     let output = root.path().join("selected.pdf");
     std::fs::write(&output, out.layout_pdf.unwrap()).unwrap();
     let info = std::process::Command::new("pdfinfo")
         .arg(&output)
         .output()
         .unwrap();
+    assert!(info.status.success(), "{:?}", info.stderr);
     let info = String::from_utf8_lossy(&info.stdout);
     assert!(info.contains("500 x 300 pts"), "{info}");
     assert!(
@@ -1062,6 +1207,8 @@ fn optional_layout_pdf_progress_is_a_separate_phase_after_all_recognition() {
             &|| false,
         )
         .unwrap();
+        assert_complete_output(&out, &[1, 2]);
+        assert_eq!(completed_page_events(&events), [(1, 1, 2), (2, 2, 2)]);
         let progress: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
@@ -1079,10 +1226,18 @@ fn optional_layout_pdf_progress_is_a_separate_phase_after_all_recognition() {
             assert_eq!(
                 events[..phase_start]
                     .iter()
-                    .filter(|event| matches!(event, Progress::Page { .. }))
+                    .filter(|event| matches!(event, Progress::PageCompleted { .. }))
                     .count(),
                 2
             );
+            assert!(matches!(
+                events[phase_start - 1],
+                Progress::WindowCompleted {
+                    index: 1,
+                    completed: 2,
+                    total: 2
+                }
+            ));
             assert!(
                 events[phase_start..]
                     .iter()
@@ -1098,7 +1253,7 @@ fn optional_layout_pdf_progress_is_a_separate_phase_after_all_recognition() {
 
 #[cfg(unix)]
 #[test]
-fn cancelled_optional_pdf_run_removes_raster_temp_even_with_keep_images() {
+fn cancelled_optional_pdf_run_honors_raster_resource_policy() {
     use std::{cell::Cell, os::unix::fs::PermissionsExt};
     let Some(pdftoppm) = preflight::locate("pdftoppm") else {
         return;
@@ -1110,39 +1265,130 @@ fn cancelled_optional_pdf_run_removes_raster_temp_even_with_keep_images() {
     let wrapper = root.path().join("pdftoppm-wrapper");
     std::fs::write(&wrapper, format!("#!/bin/sh\nfor arg; do last=\"$arg\"; done\nprintf '%s' \"$last\" > '{}'\nexec '{}' \"$@\"\n", marker.display(), pdftoppm.display())).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let cancel = Cell::new(false);
-    let mut pdf_progress = Vec::new();
     let srv = server::Server::for_test(spawn_stub_ocr_server_with("<PAGE>Recognized")).unwrap();
-    let result = ocr_pages(
-        &srv,
-        &wrapper,
-        &input,
-        &OcrOptions {
-            save_layout_pdf: true,
-            keep_images: true,
-            ..Default::default()
-        },
-        &mut |p| {
-            if let Progress::PdfRendering { completed, total } = p {
-                pdf_progress.push((completed, total));
-                if completed == 1 {
-                    cancel.set(true);
-                }
+    for keep_images in [false, true] {
+        for before_pdf in [true, false] {
+            let cancel = Cell::new(false);
+            let mut events = Vec::new();
+            let out = ocr_pages(
+                &srv,
+                &wrapper,
+                &input,
+                &OcrOptions {
+                    save_layout_pdf: true,
+                    keep_images,
+                    ..Default::default()
+                },
+                &mut |event| {
+                    if matches!(&event, Progress::WindowCompleted { completed: 2, .. })
+                        && before_pdf
+                        || matches!(&event, Progress::PdfRendering { completed: 1, .. })
+                            && !before_pdf
+                    {
+                        cancel.set(true);
+                    }
+                    events.push(event);
+                },
+                &|| cancel.get(),
+            )
+            .expect("cancellation must preserve the recognition checkpoint");
+            assert!(
+                cancel.get(),
+                "the requested cancellation point must be reached"
+            );
+            assert_eq!(out.completeness, Completeness::Incomplete);
+            assert_eq!(out.stop_reason.as_deref(), Some("cancelled"));
+            assert_eq!((out.completed_pages, out.expected_pages), (2, 2));
+            assert_eq!(
+                out.pages,
+                [(1, "Recognized".into()), (2, "Recognized".into())]
+            );
+            assert_eq!(
+                out.raw_pages,
+                [
+                    (1, "<PAGE>Recognized".into()),
+                    (2, "<PAGE>Recognized".into())
+                ]
+            );
+            assert_eq!(out.raw_responses.len(), 2);
+            for (index, record) in out.raw_responses.iter().enumerate() {
+                assert_eq!(record.window_index, index);
+                assert_eq!(record.source_pages, [index + 1]);
+                assert_eq!(record.raw, "<PAGE>Recognized");
+                assert_eq!(record.finish_reason.as_deref(), Some("stop"));
+                assert!(record.complete, "OCR completed before the stop");
+                assert!(record.stop_reason.is_none());
             }
-        },
-        &|| cancel.get(),
-    );
-    assert_eq!(result.unwrap_err().to_string(), "stopped");
-    assert_eq!(
-        pdf_progress,
-        vec![(0, 2), (1, 2)],
-        "Cancellation must stop PDF rendering before page 2"
-    );
-    let prefix = std::fs::read_to_string(marker).unwrap();
-    assert!(
-        !Path::new(&prefix).parent().unwrap().exists(),
-        "cancelled raster temp was retained"
-    );
+            assert_eq!(completed_page_events(&events), [(1, 1, 2), (2, 2, 2)]);
+            assert!(
+                out.layout_pdf.is_none(),
+                "never return a partial PDF as a completed output"
+            );
+            assert!(out.artifacts.is_empty());
+            assert!(
+                matches!(events.last(), Some(Progress::Incomplete { reason }) if reason == "cancelled")
+            );
+            let pdf_progress: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Progress::PdfRendering { completed, total } => Some((*completed, *total)),
+                    _ => None,
+                })
+                .collect();
+            if before_pdf {
+                assert!(
+                    pdf_progress.is_empty(),
+                    "Stop before export must prevent the PDF phase"
+                );
+                assert!(out.pdf_diagnostics.is_empty());
+            } else {
+                assert_eq!(
+                    pdf_progress,
+                    [(0, 2), (1, 2)],
+                    "Stop must prevent rendering page 2"
+                );
+                assert_eq!(out.pdf_diagnostics.len(), 1);
+                assert_eq!(out.pdf_diagnostics[0].code, "pdf_export_failed");
+                assert!(out.pdf_diagnostics[0].message.contains("cancelled"));
+            }
+            let prefix = std::fs::read_to_string(&marker).unwrap();
+            // Controlled rendering stages in <tmp>/source-N/.raster-*/ before
+            // publishing each page into <tmp>/source-N/.
+            let staging_dir = Path::new(&prefix).parent().unwrap();
+            assert!(!staging_dir.exists(), "render staging must be cleaned up");
+            let raster_dir = staging_dir.parent().unwrap().parent().unwrap();
+            let document = out.document.as_ref().unwrap();
+            assert_eq!(
+                document.pages.iter().map(|p| p.number).collect::<Vec<_>>(),
+                [1, 2]
+            );
+            if keep_images {
+                assert_eq!(out.kept_images.as_deref(), Some(raster_dir));
+                for page in &document.pages {
+                    let image = page
+                        .source_image
+                        .as_ref()
+                        .expect("explicitly retained raster");
+                    assert!(image.starts_with(raster_dir));
+                    assert!(
+                        image::image_dimensions(image).is_ok(),
+                        "retained PNG must be usable"
+                    );
+                }
+                std::fs::remove_dir_all(raster_dir).unwrap();
+            } else {
+                assert!(out.kept_images.is_none());
+                assert!(document
+                    .pages
+                    .iter()
+                    .all(|page| page.source_image.is_none()));
+            }
+            assert!(
+                !raster_dir.exists(),
+                "unretained/test-owned raster temp must be removed"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1331,6 +1577,76 @@ fn ocr_pages_rejects_unsniffable_bytes() {
     );
 }
 
+/// Assert success at the document boundary as well as the legacy page boundary:
+/// provisional text alone must never satisfy a successful integration fixture.
+fn assert_complete_output(out: &OcrOutput, source_pages: &[usize]) {
+    assert_eq!(out.completeness, Completeness::Complete, "{out:?}");
+    assert!(out.stop_reason.is_none(), "{out:?}");
+    assert_eq!(out.expected_pages, source_pages.len());
+    assert_eq!(out.completed_pages, source_pages.len());
+    assert_eq!(
+        out.pages.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        source_pages
+    );
+    assert_eq!(
+        out.raw_pages.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        source_pages
+    );
+    assert_eq!(
+        out.document
+            .as_ref()
+            .expect("completed physical document")
+            .pages
+            .iter()
+            .map(|p| p.number)
+            .collect::<Vec<_>>(),
+        source_pages
+    );
+    assert_eq!(
+        out.raw_responses
+            .iter()
+            .flat_map(|r| r.source_pages.iter().copied())
+            .collect::<Vec<_>>(),
+        source_pages
+    );
+    for record in &out.raw_responses {
+        assert!(record.complete, "{record:?}");
+        assert_eq!(record.finish_reason.as_deref(), Some("stop"));
+        assert!(record.stop_reason.is_none(), "{record:?}");
+    }
+}
+
+fn completed_page_events(events: &[Progress]) -> Vec<(usize, usize, usize)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Progress::PageCompleted {
+                source_page,
+                completed,
+                total,
+            } => Some((*source_page, *completed, *total)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn progress_label(event: &Progress) -> &'static str {
+    match event {
+        Progress::Plan { .. } => "plan",
+        Progress::WindowStarted { .. } => "window_started",
+        Progress::WindowCompleted { .. } => "window_completed",
+        Progress::PageCompleted { .. } => "page_completed",
+        Progress::Incomplete { .. } => "incomplete",
+        Progress::Download { .. } => "download",
+        Progress::ServerReady { .. } => "server_ready",
+        Progress::Page { .. } => "page",
+        Progress::Rasterizing { .. } => "rasterizing",
+        Progress::PdfRendering { .. } => "pdf_rendering",
+        Progress::PartialText { .. } => "partial_text",
+        Progress::Truncated { .. } => "truncated",
+    }
+}
+
 /// Spawn a throwaway HTTP server that returns a valid OpenAI chat-completion for
 /// any POST and return its port. Used by the ocr_pages tests so they exercise the
 /// real rasterize+request loop without a live llama-server. Drains the request
@@ -1345,7 +1661,7 @@ fn spawn_stub_ocr_server_with(content: &str) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub server");
     let port = listener.local_addr().expect("local_addr").port();
     let resp_body = serde_json::json!({
-        "choices": [{ "message": { "content": content } }]
+        "choices": [{ "message": { "content": content }, "finish_reason": "stop" }]
     })
     .to_string();
     let http_response = format!(

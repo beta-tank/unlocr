@@ -1,0 +1,12 @@
+{
+  "privacy_note": "User-specific commands, raw process status, UID/GID, CPU affinity and memory maps omitted. Inference-process measurements retained.",
+  "ready_seconds": 3.112263160001021,
+  "probe_exit_code": 1,
+  "elapsed_seconds": 57.276454732000275,
+  "server_exit_code": 0,
+  "server_reaped": true,
+  "monitor_errors": [],
+  "peak_rss_kib": 10096164,
+  "peak_hwm_kib": 10127896,
+  "peak_swap_kib": 0
+}

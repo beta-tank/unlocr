@@ -1,5 +1,10 @@
 name: build-llama
 
+# HISTORICAL OCR1 workflow, retained for reproducibility only. Do not use it for
+# Unlimited-OCR-2 pins or inference claims. Current OCR2 builds use
+# build-llama-ocr2.yml: official b11913 + llama/unlimited-ocr2.patch.
+# The pin-update instructions below describe the old OCR1 release process.
+#
 # Builds unlocr's OWN patched llama-server from llama.cpp PR #24975
 # (Reference Sliding Window Attention for Unlimited-OCR, branch
 # sf/unlimited-ocr-rswa). That PR is UNMERGED, so no upstream release has R-SWA and

@@ -8,30 +8,41 @@ use crate::store::Job;
 use crate::{notifications, settings, store};
 use tauri::State;
 
-/// Open only the PDF artifact recorded by the backend for this job.
+/// Open only an exact, backend-recorded document artifact.
 #[tauri::command]
 pub(crate) fn open_job_artifact(app: tauri::AppHandle, path: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let jobs = store::load_jobs();
-    let path = authorized_pdf(&jobs, &path)?;
+    let path = authorized_artifact(&jobs, &path)?;
     app.opener()
         .open_path(path.to_string_lossy(), None::<&str>)
         .map_err(|e| e.to_string())
 }
 
-fn authorized_pdf(jobs: &[Job], requested: &str) -> Result<std::path::PathBuf, String> {
+pub(crate) fn authorized_artifact(
+    jobs: &[Job],
+    requested: &str,
+) -> Result<std::path::PathBuf, String> {
     let artifact = jobs
         .iter()
         .flat_map(|job| &job.artifacts)
-        .find(|a| a.kind == store::types::ArtifactKind::LayoutPdf && a.path == requested)
-        .ok_or("Unknown PDF artifact")?;
+        .find(|a| a.kind != store::types::ArtifactKind::Primary && a.path == requested)
+        .ok_or("Unknown document artifact")?;
     let path = std::path::Path::new(&artifact.path);
     let canonical = path.canonicalize().map_err(|e| e.to_string())?;
+    let extension = canonical
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if canonical != path
         || !canonical.is_file()
-        || canonical.extension().and_then(|s| s.to_str()) != Some("pdf")
+        || !matches!(
+            extension.as_str(),
+            "pdf" | "json" | "txt" | "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff"
+        )
     {
-        return Err("PDF artifact changed or is unavailable".into());
+        return Err("Document artifact changed or is unavailable".into());
     }
     Ok(canonical)
 }
@@ -238,6 +249,7 @@ pub(crate) fn save_settings(new_settings: settings::Settings) -> Result<(), Stri
 
 #[cfg(test)]
 mod artifact_tests {
+    use super::authorized_artifact as authorized_pdf;
     use super::*;
     use store::types::{Artifact, ArtifactKind};
 

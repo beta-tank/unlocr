@@ -26,6 +26,15 @@ pub(crate) struct EffectiveModelConfig {
     /// None means the embedded GGUF template (or server-managed on remote).
     pub chat_template: Option<String>,
     pub vision_mode: Option<String>,
+    pub remote_profile: unlocr::server::ProtocolProfile,
+    pub protocol_verified: bool,
+    pub sglang: Option<unlocr::server::SglangOcr2Config>,
+    /// Exact local file identity. Remote engine/model revisions are unknown
+    /// unless supplied by a version-matched profile; never infer them from URL.
+    pub model_sha256: Option<String>,
+    pub projector_sha256: Option<String>,
+    pub engine_sha256: Option<String>,
+    pub engine_path: Option<String>,
 }
 
 /// Strip credentials, query parameters, and fragments from display/history URLs.

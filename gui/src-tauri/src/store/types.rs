@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 pub enum ArtifactKind {
     Primary,
     LayoutPdf,
+    LayoutJson,
+    RawResponse,
+    Manifest,
+    Resource,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -67,6 +71,7 @@ pub struct Job {
 /// a partial snapshot (backend/output_mode known, page_count unknown).
 #[derive(Clone, Debug, Default)]
 pub struct JobMetrics {
+    pub effective_config: Option<serde_json::Value>,
     pub artifacts: Vec<Artifact>,
     pub warnings: Vec<String>,
     pub page_count: Option<u32>,

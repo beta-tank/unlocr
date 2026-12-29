@@ -1,0 +1,37 @@
+{
+  "evidence_kind": "primary-parser-replay-of-real-inference-not-new-inference",
+  "privacy_note": "Command and source paths normalized to repository-relative paths; exact HTTP request/response bytes and their hashes are unchanged.",
+  "command": [
+    "target/debug/unlocr",
+    "--image-document-list",
+    "tests/fixtures/ocr2/runtime-local/cpu-base273/primary-parser-replay/input.txt",
+    "--endpoint",
+    "http://127.0.0.1:37393",
+    "--endpoint-profile",
+    "pinned-llama",
+    "--endpoint-model",
+    "ocr2-local",
+    "--processing-mode",
+    "document",
+    "--max-tokens",
+    "512",
+    "--max-output-tokens",
+    "2048",
+    "--save-document",
+    "--result-format",
+    "markdown",
+    "--out",
+    "tests/fixtures/ocr2/runtime-local/cpu-base273/primary-parser-replay"
+  ],
+  "exit_code": 0,
+  "requests": [
+    {
+      "route": "/v1/chat/completions",
+      "file": "cli-request-0.json",
+      "sha256": "606839827d5c819bbfc087e32330deb8c43a5934c8d51e005d6b78a3fa9e50a1"
+    }
+  ],
+  "source_response": "tests/fixtures/ocr2/runtime-local/cpu-base273/probe/document-stream/response.body",
+  "source_sha256": "f40550e4f4b45fd77b42909ad22364db94ef38226fffb093628ae39894d65db7",
+  "cli_sha256": "6d99d578e033c889f1aac1ab5320ae630ca9af2e4fa13bbcc94ce835372a4061"
+}

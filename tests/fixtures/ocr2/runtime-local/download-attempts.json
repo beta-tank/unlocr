@@ -1,0 +1,43 @@
+{
+  "date_utc": "2026-11-15",
+  "privacy_note": "Host resource inventory omitted; command paths below are repository-relative or illustrative runtime paths.",
+  "head_checks": [
+    {
+      "url": "https://github.com/beta-tank/unlocr/releases/download/llama-ocr2-b11913-20261109/llama-ocr2-b11913-20261109-linux-x64.zip",
+      "command": "curl -I -L --connect-timeout 10 --max-time 30 URL",
+      "final_http_status": 200,
+      "content_length": 6802914
+    },
+    {
+      "url": "https://huggingface.co/AtomicChat/Unlimited-OCR-2-GGUF/resolve/b2cda9bb25ad9dd5585194a528d66a8f2d068c54/Unlimited-OCR-2-AD-Q4_K.gguf",
+      "command": "curl -I -L --connect-timeout 10 --max-time 30 URL",
+      "final_http_status": 200,
+      "content_length": 2023848064
+    },
+    {
+      "url": "https://huggingface.co/AtomicChat/Unlimited-OCR-2-GGUF/resolve/b2cda9bb25ad9dd5585194a528d66a8f2d068c54/mmproj-Unlimited-OCR-2-F16.gguf",
+      "command": "curl -I -L --connect-timeout 10 --max-time 30 URL",
+      "final_http_status": 200,
+      "content_length": 825245856
+    }
+  ],
+  "download": {
+    "method": "existing unlocr 0.3.2 binary copied to /tmp/opencode/ocr2-runtime, so the managed tool cache also stays there",
+    "command": ["/tmp/opencode/ocr2-runtime/unlocr", "tests/fixtures/ocr2/page_01.png", "--model-dir", "/tmp/opencode/ocr2-runtime", "--quality", "less", "--image-max-tokens", "273", "--max-tokens", "1", "--out", "/tmp/opencode/ocr2-runtime", "--repeat-penalty", "1", "--dry-multiplier", "0"],
+    "wall_time_seconds": 254.3018560060009,
+    "budget_seconds": 550,
+    "termination": "SIGTERM after both completed GGUF files appeared; exit -15; process group reaped before acceptance server launch",
+    "runtime_directory": "/tmp/opencode/ocr2-runtime",
+    "digests": "independently rehashed and asserted by run_local.py; see cpu-base273/provenance.json"
+  },
+  "isolated_glibc": {
+    "reason": "native pinned engine --version exited 1: GLIBC_2.43 not found",
+    "package_url": "https://archive.ubuntu.com/ubuntu/pool/main/g/glibc/libc6_2.43-2ubuntu2_amd64.deb",
+    "bytes": 2103270,
+    "sha256": "c13775dc0c984403f3fcad229d14507a9f387763bd07ace1e5f93897ee6b8434",
+    "digest_source": "HTTPS resolute/main/binary-amd64/Packages.gz metadata; no archive signature verification performed",
+    "method": "dpkg-deb -x into /tmp/opencode/ocr2-runtime/glibc; loader --library-path; no system installation",
+    "network_bounds": "30 seconds per request; max 5 MB index and 5 MB package"
+  },
+  "note": "HEAD observations transcribed from live command output; signed redirect URLs deliberately omitted. Actual downloaded bytes are attested in provenance.json. No GPU or SGLang run."
+}

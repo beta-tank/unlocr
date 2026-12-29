@@ -1,0 +1,19 @@
+{
+  "id": "SYNTHETIC-NOT-INFERENCE",
+  "model": "synthetic-fixture",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "<PAGE><BLOCK>text: SYNTHETIC α / 文\n<FORK><LEVEL0><MERGE>\n<PAGE>table: SYNTHETIC\n<PAGE>"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 123,
+    "completion_tokens": 45,
+    "total_tokens": 168
+  }
+}

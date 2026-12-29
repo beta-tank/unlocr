@@ -7,36 +7,76 @@
 ╚██████╔╝██║ ╚████║███████╗╚██████╔╝╚██████╗██║  ██║
  ╚═════╝ ╚═╝  ╚═══╝╚══════╝ ╚═════╝  ╚═════╝╚═╝  ╚═╝
 
-GUI/CLI for unlimited-ocr
+Unlimited-OCR-2 · Desktop & CLI
 </pre>
-
-[![CI](https://github.com/whit3rabbit/unlocr/actions/workflows/ci.yml/badge.svg)](https://github.com/whit3rabbit/unlocr/actions/workflows/ci.yml)
-[![Crates.io](https://img.shields.io/crates/v/unlocr.svg)](https://crates.io/crates/unlocr)
-[![GitHub release](https://img.shields.io/github/v/release/whit3rabbit/unlocr.svg)](https://github.com/whit3rabbit/unlocr/releases)
-[![License](https://img.shields.io/github/license/whit3rabbit/unlocr.svg)](https://github.com/whit3rabbit/unlocr/blob/main/LICENSE)
 </div>
+
+**unlocr** recognizes text in PDFs and images. This fork can also turn a scan
+into a **searchable PDF that follows the original page layout**. For example,
+one desktop OCR run on `report.pdf` can produce both `report.md` and `report.ocr.pdf`.
+
+## What changed in this fork
+
+The [`ocr-2` branch of beta-tank/unlocr](https://github.com/beta-tank/unlocr/tree/ocr-2)
+is based on [whit3rabbit/unlocr at `d7833a8`](https://github.com/whit3rabbit/unlocr/commit/d7833a844ea90dae3a668224381f658578dcc64d)
+(version 0.3.2, July 10, 2026). [Compare the changes on GitHub](https://github.com/beta-tank/unlocr/compare/d7833a8...ocr-2).
+
+| Area | Upstream at `d7833a8` | This fork |
+|---|---|---|
+| **Desktop UI** | Stopping local OCR unloaded the model. Startup checks could block the interface. | Checks run in the background. **Stop** cancels the active run and remaining batch while keeping the model loaded. You can dismiss progress popups or turn them off in Settings. |
+| **Recognition** | Unlimited-OCR with the original GGUF weights and R-SWA engine. | [Unlimited-OCR-2](https://huggingface.co/baidu/Unlimited-OCR-2) with [AtomicChat GGUF weights](https://huggingface.co/AtomicChat/Unlimited-OCR-2-GGUF) and a patched llama.cpp. Choose Markdown, plain text or raw model markup. |
+| **PDF output** | Markdown and desktop exports through Pandoc. | Save a searchable PDF alongside the text in one pass, or rebuild it later in **Create PDF**. Text, tables and illustrations follow the detected page and block positions. |
+
+[Install this fork](#install-this-fork) · [Save a layout PDF](#save-a-layout-pdf) · [Desktop guide](gui/README.md) · [CLI reference](docs/CLI.md) · [Changelog](CHANGELOG.md)
+
+## Save a layout PDF
+
+1. In **Workspace**, import a PDF or image, select a model and click **Load model**.
+2. Under **Processing**, choose the primary **Result format** and enable
+   **Also save a PDF with restored layout**.
+3. Click **Run OCR**. In **Markdown review → OCR results**, choose **Open layout PDF**
+   and check any layout warnings.
+
+The desktop app fits searchable text into detected boxes, keeps blank pages and
+uses source images for illustrations and equations. It reconstructs the page:
+fonts, spacing and table column widths can differ from the original. For another
+export without running OCR again, open **Create PDF** and import saved layout
+JSON or raw OCR markup. See [PDF export and examples](docs/PDF_LAYOUT_EXPORT.md).
+
+<details>
+<summary>Original desktop screenshot (before the fork)</summary>
 
 <p align="center">
   <a href="assets/unlocr-screenshot.png" target="_blank">
-    <img src="assets/unlocr-screenshot.png" alt="unlocr screenshot" width="600" style="max-width: 100%; border: 1px solid #eaecef; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1);" />
+    <img src="assets/unlocr-screenshot.png" alt="Original unlocr desktop interface" width="600" />
   </a>
 </p>
+</details>
 
-**Not affiliated with Unlimited OCR but a wrapper/GUI around Unlimited OCR**
+## Local and remote processing
 
-A fast, lightweight tool to OCR PDFs into clean Markdown. It is powered by **[Unlimited-OCR-2](https://huggingface.co/AtomicChat/Unlimited-OCR-2-GGUF)** (AtomicChat GGUF weights) running locally via **`llama.cpp`**.
+Local OCR can run offline after the first model and tool downloads. One
+`llama-server` process serves successive pages. If you choose a remote endpoint,
+it receives the selected page images. This project is independent of the
+Unlimited-OCR team.
 
-Currently, a WIP and has pretty tough system requirements. Do not expect it to work on low end devices. This was created to use unlimited-ocr on local computer and it is not affiliated with the original unlimited-ocr.
+### OCR2 validation status
 
-This is vibe coded so don't expect everything to be perfect. Feel free to submit PR's. UI was done in Claude Design. 
+**Auto currently selects independent Pages for every backend.** Joint Document and
+Windowed requests are experimental opt-ins: no backend/model/template combination
+has completed the full acceptance matrix. `Multi page parsing.` is the
+trained instruction, not a switch that enables shared document context.
 
-### Key Features
-
-*   **Local & Secure**: Runs entirely offline on your CPU or GPU.
-*   **Auto-cached**: Model weights download automatically from Hugging Face on first run.
-*   **High Performance**: Uses a single persistent `llama-server` background process to avoid reloading overhead across pages.
-*   **Flexible Engines**: Supports GGUF (default, via llama.cpp) or the full unquantized model on GPU (via vLLM/SGLang).
-*   **Multi-Platform**: Available for **macOS, Linux, and Windows** as both a **CLI** and a **Desktop GUI** application.
+The [real local CPU report](docs/OCR2_LOCAL_ACCEPTANCE.md) records a three-image
+AD-Q4_K/Base run: identical stream/nonstream output with three PAGE markers and
+explicit rejection of oversized input. It required an isolated loader because the
+published Linux engine needs **GLIBC_2.43**; normal launch fails on this glibc 2.41
+host. Preflight now fails before downloading models on incompatible runtimes.
+The EOS/blank-page parser regression found by that run is fixed, but real
+cross-page joining, native platform acceptance and the SGLang long-document
+scheduler are not established. Stage 0 remains partial and stage 7 remains open;
+see the [protocol report](docs/OCR2_PROTOCOL_VALIDATION.md). Synthetic tests are
+kept distinct from real inference evidence.
 
 ---
 
@@ -44,29 +84,35 @@ This is vibe coded so don't expect everything to be perfect. Feel free to submit
 
 To run `unlocr`, you need:
 1.  **poppler** (provides `pdftoppm` for rasterizing PDF pages to images).
-2.  **llama-server** — a **patched** `llama.cpp` build carrying the Unlimited-OCR R-SWA support from PR [#24975](https://github.com/ggml-org/llama.cpp/pull/24975). That PR is not yet merged upstream, so stock/Homebrew/apt builds do **not** work. **unlocr downloads its own patched build for you** (CLI and GUI) on first run — you do not install it manually. See the note below.
+2.  **llama-server** — for local OCR, **llama.cpp b11913** (commit `7aca0d2ea8d92b56911233b822db01f9fbb1ae50`) with [`llama/unlimited-ocr2.patch`](llama/unlimited-ocr2.patch). Stock/Homebrew builds and the old OCR1 R-SWA/PR #24975 build are not substitutes. Available managed OCR2 builds download automatically; see platform limits below.
 3.  **pandoc** *(optional)* — only for the GUI's "export to DOCX/ODT/RTF/HTML/TXT" feature. OCR works without it.
 4.  **Rust Toolchain 1.99 or newer** (only if building from source or installing via cargo).
 
-The desktop **Create PDF** view reconstructs PDFs from OCR layout and converts
-layout to Markdown/plaintext without loading a model. OCR can also save an
-additional layout PDF. See [layout export usage and limitations](docs/PDF_LAYOUT_EXPORT.md).
+### How prerequisites are provided (per platform)
 
-#### How prerequisites are provided (per platform)
+Both the **CLI** and the **Desktop GUI** can auto-download the SHA256-pinned OCR2
+`llama-server` on Linux x64, Windows x64 and macOS x64 (CPU builds). **macOS arm64's
+asset is unpublished and its digest is a placeholder: managed download is unavailable.**
+A compatible external build is an unverified override, not verified platform inference support.
 
-Both the **CLI** and the **Desktop GUI** auto-download the sha256-pinned patched `llama-server` into the app cache on first run (macOS arm64/x64, Linux x64, Windows x64; CPU build, macOS with Metal). You only supply `pdftoppm`:
+The current Linux pin requires glibc 2.43. A compatible replacement must use a new
+immutable release tag; the updated build workflow targets an older ABI baseline
+and checks native launch before publication. Until that asset is built and pinned,
+use a host-compatible b11913+OCR2 build via `--llama-bin` on older glibc hosts.
 
-| OS | poppler (`pdftoppm`) | llama-server (patched R-SWA build) | pandoc (export) |
+| OS | poppler (`pdftoppm`) | llama-server (pinned OCR2 build) | pandoc (export) |
 |----|----------------------|------------------------------------|-----------------|
 | **Windows** | GUI downloads it for you | **auto-downloaded** (CLI + GUI) | GUI downloads it for you |
 | **Linux** | installed by the `.deb`/`.rpm` (declared dep) | **auto-downloaded** (CLI + GUI, x86_64) | installed by the `.deb`/`.rpm` (recommended dep) |
-| **macOS** | `brew install poppler` (cask dep) | **auto-downloaded** (CLI + GUI) | GUI downloads it, or `brew install pandoc` |
+| **macOS** | `brew install poppler` (cask dep) | x64 download; **arm64 unavailable** | GUI downloads it, or `brew install pandoc` |
 
 > [!NOTE]
-> The patched `llama-server` is built by unlocr's own CI (`build-llama.yml`) and hosted on a dedicated `llama-rswa-*` GitHub release. In the GUI, **Settings → Dependencies** shows what is found/missing and can (re)download it. If you point unlocr at your OWN `llama-server` (`--llama-bin`, or one on `PATH`/Homebrew), it is used but you get a warning that it cannot be verified for R-SWA support; silence it with `UNLOCR_ALLOW_EXTERNAL_LLAMA=1`. GPU users (CUDA/Vulkan) should build llama.cpp from PR #24975 themselves and pass `--llama-bin`.
+> The current build workflow is [`build-llama-ocr2.yml`](.github/workflows/build-llama-ocr2.yml), using b11913 plus the in-repo patch. Pins in `src/tools/pins.rs` currently select release `llama-ocr2-b11913-20261109` from `beta-tank/unlocr`. The versioned cache verifies a build manifest, pinned archive and executable; an old OCR1 executable in `tools/llama-server/` is never trusted as managed OCR2. Build identity and `/health` are not inference validation. External `--llama-bin`/PATH builds remain unverified (`UNLOCR_ALLOW_EXTERNAL_LLAMA=1` only silences the warning). For CUDA/Vulkan build the pinned OCR2 source with the appropriate backend; see [llama build notes](llama/README.md).
 
 ### Model Variants & System Specs
-By default, `unlocr` runs a quantized GGUF on `llama.cpp` (CPU or GPU-offloaded). You can also run the full, unquantized model on a dedicated GPU via `vLLM`.
+By default, `unlocr` selects a quantized GGUF on `llama.cpp`. The figures below are
+rough single-page resource guidance, not OCR2 multi-page memory measurements.
+Full weights are served separately; upstream's OCR2 reference uses a customized SGLang build.
 
 | Mode | Variant | Download Size | RAM/VRAM Required | Engine | Quality Flag |
 |------|---------|---------------|-------------------|--------|--------------|
@@ -80,71 +126,63 @@ with `--quant`. Every quant uses `mmproj-Unlimited-OCR-2-F16.gguf` (825 MB).
 Downloads are pinned to revision `b2cda9bb25ad9dd5585194a528d66a8f2d068c54`
 and verified by SHA256. Cached v1 files are not reused for v2.
 
-### How to Install by OS
+## Install this fork
 
-All installation files (pre-built binaries, desktop installers, and packages) are available on the **[GitHub Releases](https://github.com/whit3rabbit/unlocr/releases)** page.
+Select **`ocr-2`** explicitly. The fork's `main` branch points to the original
+0.3.2 commit. Upstream releases, `cargo install unlocr` and the `whit3rabbit`
+Homebrew tap install upstream code.
 
-*   **macOS (Apple Silicon & Intel)**:
-    *   **GUI (Desktop App)**: Download the `.dmg` installer from [Releases](https://github.com/whit3rabbit/unlocr/releases) (or install via Homebrew Cask: `brew install --cask whit3rabbit/tap/unlocr`)
-    *   **CLI**: `brew install whit3rabbit/tap/unlocr`
-*   **Windows**:
-    *   **GUI**: Download the `.msi` installer from [Releases](https://github.com/whit3rabbit/unlocr/releases)
-    *   **CLI**: Download the CLI zip file from [Releases](https://github.com/whit3rabbit/unlocr/releases)
-*   **Linux**:
-    *   **GUI**: Download the `.AppImage`, `.deb`, or `.rpm` package from [Releases](https://github.com/whit3rabbit/unlocr/releases)
-    *   **CLI**: Download the `.tar.gz` package from [Releases](https://github.com/whit3rabbit/unlocr/releases)
-
----
-
-#### macOS
-Homebrew is required for `poppler` (unlocr auto-downloads the patched `llama-server` itself; do NOT `brew install llama.cpp` — the Homebrew build lacks R-SWA). Install the prerequisite:
 ```bash
-brew install poppler   # pandoc optional, only for GUI export: brew install pandoc
-```
-Then install `unlocr` using Homebrew:
-```bash
-# Install the CLI tool
-brew install whit3rabbit/tap/unlocr
-
-# Or install the GUI Desktop App
-brew install --cask whit3rabbit/tap/unlocr
-```
-> [!NOTE]
-> For the unsigned macOS GUI app, Homebrew handles quarantine flags automatically. If downloading manually, run:
-> `xattr -dr com.apple.quarantine "/Applications/unlocr.app"`
-
-#### Linux
-1. Download the pre-built CLI binary or GUI installer (`.AppImage`, `.deb`, `.rpm`) from [GitHub Releases](../../releases).
-2. The `.deb`/`.rpm` declares **poppler** (and **pandoc** for GUI export) as dependencies, so your package manager pulls them in automatically.
-3. **`llama-server` is auto-downloaded** (x86_64) — unlocr fetches its patched R-SWA build (PR #24975) into the app cache on first run; you do not install `llama.cpp` manually. (Other arches, e.g. arm64, have no pinned download: build llama.cpp from PR #24975 and pass `--llama-bin`.)
-
-#### Windows
-1. Download the CLI executable or the Windows GUI Installer (`.msi`) from [GitHub Releases](../../releases).
-2. **GUI**: no manual setup — open **Settings → Dependencies** and click Download for any missing tool. The GUI fetches sha256-pinned `pdftoppm`, the patched `llama-server`, and `pandoc` into its cache (GPU users should build llama.cpp from PR #24975 and pass `--llama-bin`).
-3. **CLI**: the patched `llama-server` auto-downloads on first run; just ensure `pdftoppm` is on your `PATH`, then run the installer or script:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File packaging\windows\install.ps1
-   ```
-
-#### Alternative: Install via Cargo (CLI)
-If you have the Rust toolchain installed:
-```bash
-cargo install unlocr
+git clone --branch ocr-2 https://github.com/beta-tank/unlocr.git
+cd unlocr
 ```
 
-#### Alternative: Build from Source
-```bash
-# Clone the repository and run the install script (macOS/Linux)
-./install.sh
-```
-*(For Windows source installation details, see [packaging/README.md](packaging/README.md).)*
+With Rust 1.99+ installed, choose the application you need:
+
+* **Desktop:** install the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/),
+  then run `cargo run --locked --release -p unlocr-gui` from the repository root.
+  See [desktop builds](gui/README.md#build--run) and the [Windows guide](docs/DEVELOPMENT_WINDOWS.md)
+  for installer instructions.
+* **CLI:** run `cargo install --locked --path .` from the repository root.
+  Run `unlocr doctor` to inspect dependencies and cached models.
+
+For PDF input, install Poppler (`brew install poppler` on macOS,
+`sudo apt install poppler-utils` on Debian/Ubuntu). On Windows x64 use
+**Settings → Dependencies** in the desktop app or put `pdftoppm` on `PATH`
+for the CLI. Check the [engine requirements](#requirements) before downloading
+weights, especially on Linux and Apple Silicon.
 
 ---
 
 ## How to Run
 
 ### Desktop GUI App
-Simply launch the installed **unlocr** application from your OS Applications folder (or Start Menu). The GUI provides an intuitive interface to load PDFs, select quality presets, customize prompts, and start the OCR process.
+
+For a standard run, follow [Save a layout PDF](#save-a-layout-pdf). Leave the PDF
+checkbox off if you only need Markdown, plain text or raw markup.
+
+For a short experimental document run:
+
+1. Import a PDF and choose a provisioned local OCR2 build or an editable remote
+   connection. For remote, **Modify → Protocol profile** selects pinned llama.cpp
+   OCR2 or configured SGLang OCR2; supply the actual URL/served name and connect.
+   SGLang also needs the matching opaque processor/revision and crop/page guard.
+2. Select source pages 5–7. In **Advanced**, choose **Document — shared context**,
+   set the per-page output budget to 1000, request output limit to 3000, and maximum
+   pages per request to 3. Enable **Save document JSON, raw responses and resource
+   manifest**; choose Markdown and file layout `both` separately.
+3. Run and inspect the effective plan, completed-page counts, stop reason and
+   artifacts. All current profiles remain unverified; Auto would choose Pages.
+   Document fails if it cannot fit. Partial/provisional text is not a successful run.
+
+Vision/template and remote connection/profile changes apply on reload/reconnect.
+This walkthrough describes controls, not a completed desktop/inference acceptance test.
+
+For a document made of separate images, use **Recognize queued images as one
+document** and confirm/reorder its pages in the assembly dialog. Normal queue
+processing still creates separate jobs. The CLI equivalent is
+`--image-document-list ordered-images.txt`; paths are relative to the list file,
+and both order and repeated paths are preserved.
 
 ### CLI Tool
 Run `unlocr` by passing one or more PDFs:
@@ -158,6 +196,10 @@ unlocr report.pdf --out ./out --quality best
 # Generates ./out/report.md with page-delimited <!-- page N --> markers
 ```
 
+To [create a PDF later from CLI output](docs/PDF_LAYOUT_EXPORT.md#export-from-cli-results),
+save the layout and source resources with `--save-document`. The desktop app
+renders the PDF.
+
 ---
 
 ## Developer Reference & CLI Arguments
@@ -168,8 +210,9 @@ For a complete, in-depth guide on all CLI arguments, sampling configurations, an
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--out DIR` | `.` | Output directory for the converted Markdown files. |
+| `--out DIR` | `.` | Output directory for text results and saved documents. |
 | `-o, --output FILE` | *(from input name)* | Single output file path (single-input only). `.md` appended when no extension; joined under `--out` when relative. |
+| `--output-mode MODE` | `single` | Write a combined file (`single`), one file per page (`pages`), or `both`. |
 | `--recursive` | `false` | Recurse into subdirectories when an input is a folder. |
 | `--from-list FILE` | *(none)* | Read extra PDF paths from a text file (one per line; `#` comments and blank lines skipped). |
 | `--password PW` | `UNLOCR_PDF_PASSWORD` | User/open password for encrypted PDFs. `--password` overrides the env var. Prefer the `UNLOCR_PDF_PASSWORD` env var or `--password-file` to keep the secret out of your shell history and unlocr's own argv. (Poppler still receives it as `-upw`, so it appears in the process list while `pdfinfo`/`pdftoppm` run, whichever source you use.) |
@@ -178,14 +221,20 @@ For a complete, in-depth guide on all CLI arguments, sampling configurations, an
 | `--quant TAG` | *(from quality)* | Exact Hugging Face model quant tag (e.g. `AD-Q6_K`, `AD-Q5_K`). Overrides `--quality`. |
 | `--model PATH` | *(HF download)* | Use this GGUF directly, skipping the HF download and naming convention. Disables `--quant`/`--quality`/`--model-dir` selection. |
 | `--mmproj PATH` | *(cached projector)* | Projector (mmproj) GGUF override. Requires `--model`. |
-| `--max-tokens N` | `8000` | Max tokens generated per page (prevents infinite loop/runaways on dense pages). |
+| `--max-tokens N` | `8000` | Legacy per-page output-token estimate/allowance; a joint request reserves this amount for each page. |
+| `--processing-mode MODE` | `auto` | `auto\|document\|windowed\|pages`. Auto currently resolves to Pages; explicit multi-page modes are experimental. |
+| `--pages-per-request N` | *(budgeted)* | Upper bound on pages per request, not a guarantee they fit. |
+| `--max-output-tokens N` | *(planner/backend limit)* | Per-request output ceiling; `--max-tokens` remains the per-page estimate. |
+| `--max-payload-bytes N` | `67108864` | Serialized request byte ceiling, including base64/JSON. |
+| `--save-document` | `false` | Save raw request-level responses, layout, manifest and persistent resources for inspection/re-export. |
+| `--result-format FORMAT` | `markdown` | Application conversion: `markdown\|text\|raw`, independent of processing mode. |
 | `--pages RANGE` | *(all)* | Pages to OCR: a single page (`5`) or inclusive 1-based range (`5-9`). Applies to every input. |
-| `--task PRESET` | `markdown` | Prompt preset: `markdown` (clean md), `grounding` (md + layout coordinates), `free` (plain text), `figure` (parses charts/figures). |
-| `--prompt TEXT` | *(from task)* | Custom OCR prompt. Overrides `--task`. Use `<|grounding|>` for layout coordinates. |
+| `--task PRESET` | `markdown` | `markdown` uses `Multi page parsing.`; `grounding/free/figure` are experimental legacy prompts. |
+| `--prompt TEXT` | *(from task)* | Custom instruction, once per request. Overrides `--task`, not processing strategy. |
 | `--dpi N` | `144` | PDF page rendering DPI (higher DPI gives larger/clearer source images). |
-| `--image-max-tokens N` | *(model default)* | Vision-token budget for `llama-server` (local mode only). Higher means finer detail recognition but slower/more VRAM. |
-| `--chat-template NAME` | *(model default)* | Forwarded to `llama-server --chat-template` (e.g., `deepseek-ocr`); local mode only. |
-| `--repeat-penalty F` | `1.3` (local GGUF) / *(server default)* (`--endpoint`/`--gpu`) | Sampling repeat penalty; helps break generation loops in smaller quants. |
+| `--image-max-tokens N` | *(model default)* | Expert local startup flag: 273 selects Base; omit for dynamic tiling/Gundam. Independent of DPI. |
+| `--chat-template NAME` | *(embedded OCR2 template)* | Expert local startup override; changing it invalidates assumptions about page/media markers. |
+| `--repeat-penalty F` | `1.3` (local GGUF) / *(omitted by default)* (remote) | Inherited llama-profile repetition penalty; OCR2 quality comparison remains pending. |
 | `--llama-bin PATH` | *Auto-detected* | Path to the `llama-server` binary. |
 | `--model-dir PATH` | *Executable directory* | Custom cache directory for GGUF model downloads. |
 | `--port N` | `0` (Auto) | Port for the spawned `llama-server`. |
@@ -194,17 +243,21 @@ For a complete, in-depth guide on all CLI arguments, sampling configurations, an
 | `--endpoint URL` | *Local spawn* | Route requests to a remote OpenAI-compatible server (vLLM, SGLang, etc.) and skip local spawn. |
 | `--endpoint-key KEY`| `UNLOCR_API_KEY` | Bearer API token for `--endpoint` (or set via `UNLOCR_API_KEY` env var). |
 | `--endpoint-model M`| *(none)* | Model name sent in endpoint request body (required by vLLM/LiteLLM gateways). |
+| `--endpoint-profile PROFILE` | `generic-openai` | `generic-openai\|pinned-llama\|sglang-ocr2`; profile selection does not verify inference. |
+| `--sglang-config FILE` | *(none)* | JSON processor/config artifact from the matching customized SGLang version; required for `sglang-ocr2`. |
 
 **Subcommands**: `unlocr doctor` (alias `preflight`) validates system deps, model files, RAM, and disk space without running OCR. Accepts `--llama-bin`, `--model-dir`, `--quant`.
 
 ### How It Works Under the Hood
-1.  **Preflight**: Resolves `llama-server` (preferring unlocr's cached patched R-SWA build, auto-downloading it if absent) and locates `pdftoppm`. An external `llama-server` (`--llama-bin`/`PATH`) is used with a warning that it cannot be verified for R-SWA support (silence via `UNLOCR_ALLOW_EXTERNAL_LLAMA=1`).
+1.  **Preflight**: Resolves the identity-checked managed OCR2 build, downloading it where available, and locates `pdftoppm`. Explicit/PATH builds are unverified fallbacks. `doctor` and GUI status are passive and never download the engine.
 2.  **Model Cache**: Checks for `Unlimited-OCR-2-<quant>.gguf` and `mmproj-Unlimited-OCR-2-F16.gguf` in the cache directory, downloading them from AtomicChat on HF if missing.
-3.  **Spawn Server**: Starts a single background `llama-server` instance and polls `/health` until active.
-4.  **OCR Processing**: For each PDF, runs `pdftoppm` to extract pages as PNGs, POSTs them sequentially (base64 encoded) to `/v1/chat/completions`, and appends the markdown output.
+3.  **Spawn Server**: Starts one background `llama-server` with `-np 1 -c 32768 --no-context-shift --special --jinja`, then polls `/health`. The pinned port uses full KV; its attention mask does not provide sparse-kernel acceleration or constant-memory documents.
+4.  **Plan and OCR**: Plans each document's selected source pages against context, per-page output, request-output and payload budgets. Auto currently sends one independent request per page. Explicit Document must fit one joint request; Windowed uses independent non-overlapping requests with broken context at boundaries. Estimates do not prove multimodal token fit; actual payload bytes are checked before sending.
+5.  **Export**: Physical per-page files/layout PDFs preserve geometry and page numbers; logical combined Markdown/Text can join explicit continuation chains within shared inference context. Raw request responses preserve the model markup. Saving partial artifacts does not turn an incomplete run into success.
 
 ### Model Caching
-GGUFs are cached locally. They can be quite large (~1.8 GB to ~8.0 GB total depending on quants downloaded).
+GGUFs are cached locally: about 2.02–5.88 GB per quant plus the shared 825 MB projector.
+Keeping several quants accumulates these downloads.
 
 | OS | Default Cache Path |
 |----|--------------------|
@@ -212,14 +265,19 @@ GGUFs are cached locally. They can be quite large (~1.8 GB to ~8.0 GB total depe
 | **Linux** | Directory containing the executable |
 | **Windows**| Installation directory containing the `.exe` |
 
-Model weights are stored next to the executable; downloaded utilities are stored in its `tools/` subdirectory. The installation directory must be writable. Override the model path using `--model-dir PATH`. Existing downloads in the old user cache are not moved automatically; move the GGUF files and `tools/` folder to the installation directory to reuse them. User settings, session data, and PDF previews keep their existing per-user locations (`XDG_CACHE_HOME` still applies to previews).
+Model weights are stored next to the executable by default; downloaded utilities use its `tools/` subdirectory. The directory must be writable; use `--model-dir PATH` for a writable override. Old caches are not moved automatically. Only matching OCR2 weights and integrity-checked versioned tool entries are reusable: copying an OCR1 executable does not upgrade it. User settings, session data and PDF previews keep their per-user locations (`XDG_CACHE_HOME` still applies to previews).
 
 ### Uninstalling & Reclaiming Space
-To remove the application binary and purge downloaded model weights, run:
+For a CLI installed with `cargo install --locked --path .`, run `cargo uninstall unlocr`.
+For installations made with the platform scripts, use the matching uninstaller:
 *   **macOS/Linux**: `./uninstall.sh`
 *   **Windows**: `powershell -ExecutionPolicy Bypass -File packaging\windows\uninstall.ps1`
 
-### Running the Full Model on GPU (vLLM)
+Check the [model cache](#model-caching) separately. The scripts target the
+older per-user cache and may leave GGUF files and tools in the executable
+directory or your custom `--model-dir`.
+
+### Remote GPU endpoints and experimental document mode
 Start an OpenAI-compatible backend that explicitly supports
 [`baidu/Unlimited-OCR-2`](https://huggingface.co/baidu/Unlimited-OCR-2), following
 that backend's v2 setup instructions. Then connect with:
@@ -230,14 +288,30 @@ unlocr report.pdf --endpoint http://localhost:8000 --endpoint-model baidu/Unlimi
 unlocr report.pdf --gpu
 ```
 
-In the GUI, select **GPU full model (vLLM · Unlimited-OCR-2)**. This preset only
-configures the connection; it does not install or start a remote backend.
+`--gpu` merely fills the generic endpoint URL/model defaults; it neither installs
+a backend nor attests that stock `vllm serve baidu/Unlimited-OCR-2` works. Use the
+server's actual served name (the official SGLang example uses `Unlimited-OCR-2`).
+In the GUI, choose the editable remote connection and supply its URL and served name.
+
+For a provisioned pinned llama endpoint, an experimental short-document example is:
+
+```bash
+unlocr report.pdf --pages 5-7 --endpoint http://localhost:8080 \
+  --endpoint-profile pinned-llama --processing-mode document \
+  --pages-per-request 3 --max-tokens 1000 --max-output-tokens 3000 \
+  --save-document --output-mode both --out ./out
+```
+
+This is a reproducible invocation, **not a verified inference result**. See
+[CLI profiles, SGLang configuration and export semantics](docs/CLI.md).
 
 > [!TIP]
-> **Google Colab**: Check out the Google Colab notebook to run the full GPU pipeline on a free Colab T4 cloud instance:
-> - **English**: [`colab/unlocr-deepseek-ocr-gpu.ipynb`](colab/unlocr-deepseek-ocr-gpu.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/whit3rabbit/unlocr/blob/main/colab/unlocr-deepseek-ocr-gpu.ipynb)
+> **Google Colab**: The notebook provides an **unverified** CUDA source-build path for pinned b11913+OCR2 and AtomicChat GGUFs. It makes no claim of a successful T4 run or full-model inference:
+> - Run the [notebook](colab/unlocr-deepseek-ocr-gpu.ipynb) from a checkout of this fork. Its fallback clone points to upstream.
 
-### Unofficial Benchmark
+### Historical OCR1 benchmark (not OCR2 validation)
+These pre-OCR2 measurements do not establish OCR2 throughput, quality, multi-page
+correctness, memory requirements or current macOS arm64 support.
 *   **Hardware**: macOS (Apple Silicon, Metal)
 *   **llama.cpp**: build b9770
 *   **Model**: BF16 (`--quality best`, 5.47GB)
@@ -249,14 +323,16 @@ configures the connection; it does not install or start a remote backend.
 | **Total Processing Time** | 42 min 44 s (~7.2s/page) |
 | **Output size** | 1.2 MB markdown (~192k words) |
 
-*Smaller quants (`--quality good` / `less`) trade off accuracy for much faster speeds and smaller downloads.*
+*Historical observations only; OCR2 quant/vision/sampling comparisons remain unmeasured.*
 
 ### Limitations & Security
-*   **Ctrl-C (SIGINT)**: Interrupting CLI does not clean up the background server process, which might orphan `llama-server`.
+*   **Inference acceptance pending**: All profiles remain unverified. Missing/extra page markers in joint structured requests, truncation, cancellation and transport errors yield incomplete results; a saved file or plausible Markdown is not evidence of completeness. Pages compatibility can accept unmarked single-page output without establishing multi-page support.
+*   **Long documents**: The fixed 32768-token full-KV local backend is bounded by context. Client windows do not retain KV/session state or validate upstream SGLang scheduling. No constant-memory or stage 7 completion claim is made.
+*   **Ctrl-C (macOS)**: Interrupting the CLI can orphan the background `llama-server`; Linux and Windows have kernel-backed child cleanup.
 *   **Abnormal exit (macOS)**: If the app is force-killed (`SIGKILL`/segfault) or panics (`panic=abort`), cleanup is skipped. Linux (`PR_SET_PDEATHSIG`) and Windows (Job Objects) kill `llama-server` with the parent; macOS has no equivalent, so a warm server can be orphaned. Recover with `pkill llama-server`.
 *   **Port Race**: Free-port allocation may occasionally conflict; pin using `--port N`.
 *   **Authentication**: The local `llama-server` binds to `127.0.0.1` without auth. On multi-user machines, other local users could access the server port during execution. Single-user environments are recommended.
-*   **Repetition loops on blank/ruled/low-content pages**: The underlying Unlimited-OCR/DeepSeek-OCR model can degenerate into repetitive or hallucinated output (e.g. rambling about "the Ground Truth image" instead of transcribing) on blank regions, ruled/underscore lines, or other low-content input. This is an open, currently unresolved upstream model issue ([deepseek-ai/DeepSeek-OCR#151](https://github.com/deepseek-ai/DeepSeek-OCR/issues/151)), not a bug in unlocr's prompt: upstream's vLLM/SGLang serving suppresses it with a custom n-gram-repetition logits processor that has no llama.cpp/GGUF equivalent. If you hit this, **first confirm you are on unlocr's managed R-SWA build**, not a stock/PATH/Homebrew `llama-server`: an unpatched build cannot load the vision tower and is the most common cause of `ocr-ocr`-style loops (the GUI pipeline shows an amber "external" flag when it is; the CLI `doctor` prints the provenance). Then try the anti-loop DRY knobs the community found for dense/math pages: `--dry-allowed-length 2 --dry-penalty-last-n -1` (the GUI's **Anti-loop (dense pages)** toggle sets both), raising `--repeat-penalty` (e.g. `1.5`), raising `--dry-multiplier`, or using a higher-precision quant (`--quality best`/`good` over `less`). A page whose generation hits `--max-tokens` without a natural stop is flagged with a warning (likely a repetition loop) rather than silently written out as if it were real text.
+*   **Repetition and sampling**: OCR1/DeepSeek-OCR reports documented repetition on blank/ruled pages. Local defaults (`repeat_penalty=1.3`, DRY `1.0`) are inherited settings, not tuned OCR2 recommendations. DRY is not equivalent to the official SGLang n-gram/page guard and may penalize legitimate repeated table cells or headers across pages. Compare sampling on real OCR2 fixtures before claiming improvement. `finish_reason=length` may be a request budget exhaustion, not necessarily a repetition loop; the result is incomplete.
 
 ### License
 The `unlocr` codebase is released under the [MIT License](LICENSE). Note that model weights downloaded automatically from Hugging Face are governed by their respective licenses (see HF model card).

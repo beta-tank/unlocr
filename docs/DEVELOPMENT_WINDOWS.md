@@ -28,7 +28,7 @@ for diagnostics.
 
 | Component | Verified state |
 | --- | --- |
-| OS | Debian 13 (trixie), x86_64, WSL2; kernel `6.18.33.2-microsoft-standard-WSL2` |
+| OS | Debian 13 (trixie), x86_64 container; host-specific kernel identity omitted |
 | Rust | rustc/cargo 1.99.1; rustfmt and clippy installed |
 | Rust targets | `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc` |
 | Node | v26.13.0 via nvm; `npm` and `npx` available; tests require Node >=22 |
@@ -153,8 +153,8 @@ required for OCR, compilation, or the main automated test suite.
 
 ## 3. Automated Checks for the Current Working Tree
 
-Run all commands in this section **from the repository root**, for example
-`/home/beta/dev/repos/unlocr`. Run them sequentially and check each command's
+Run all commands in this section **from the repository root**. Run them
+sequentially and check each command's
 exit code. `--workspace` includes the GUI; plain `cargo test` at the root tests
 only the root package. `--locked` prevents updates to `Cargo.lock` but allows
 downloading dependencies that are already locked.

@@ -171,6 +171,15 @@ export function wirePdfExport() {
     }
     summary = null;
   }));
+  document.addEventListener("unlocr:export-document", (event) => guarded(async () => {
+    if (busy || picking) throw new Error(tr("working"));
+    const imported = await invoke("layout_import_artifact", { path: event.detail.path });
+    for (const file of imported.resources) resources.set(file.id, file);
+    if (!documents.some((doc) => doc.path === imported.document.path)) {
+      documents.push({ ...imported.document, status: "queued", attachments: [] });
+    }
+    summary = null;
+  }));
   byId("Resources").addEventListener("click", () => guarded(async () => {
     for (const file of await pick("resources")) resources.set(file.id, file);
   }));

@@ -15,6 +15,7 @@ fn remote_http_strips_all_llama_sampling_in_both_paths() {
             base_url: format!("http://{}/", listener.local_addr().unwrap()),
             api_key: Some("test-key".into()),
             model: Some("served-name".into()),
+            ..Default::default()
         };
         let server = std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
@@ -246,6 +247,8 @@ fn server_args_adds_optional_flags_only_when_set() {
             "1",
             "-c",
             "32768",
+            "--no-context-shift",
+            "--special",
             "--jinja",
             "--host",
             "127.0.0.1",
@@ -343,6 +346,7 @@ fn remote_endpoint_sends_bearer_and_parses() {
         base_url: format!("http://127.0.0.1:{port}/"), // trailing slash must be trimmed
         api_key: Some("secret".to_string()),
         model: None,
+        ..Default::default()
     };
     let out = ep
         .ocr_image(
@@ -414,6 +418,7 @@ fn remote_endpoint_injects_model_only_when_set() {
             base_url: format!("http://127.0.0.1:{port}"),
             api_key: None,
             model,
+            ..Default::default()
         };
         ep.ocr_image(
             "p",
@@ -460,9 +465,9 @@ fn sse_streaming_fires_on_token() {
 
     // Build the SSE body: two chunks then [DONE].
     let sse_body = concat!(
-        "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\r\n",
-        "data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\r\n",
-        "data: [DONE]\r\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\r\n\r\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\r\n\r\n",
+        "data: [DONE]\r\n\r\n",
     );
     let http_response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
@@ -633,8 +638,8 @@ fn sse_streaming_surfaces_provider_error() {
 
     // A single error chunk (vLLM/OpenAI-style), then [DONE]. No content chunks.
     let sse_body = concat!(
-        "data: {\"error\":{\"message\":\"Context length exceeded\"}}\r\n",
-        "data: [DONE]\r\n",
+        "data: {\"error\":{\"message\":\"Context length exceeded\"}}\r\n\r\n",
+        "data: [DONE]\r\n\r\n",
     );
     let http_response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
@@ -976,7 +981,7 @@ fn ocr_image_sends_dry_fields_only_when_set() {
     }
 
     let with = run_once(Some(0.8), Some(2.0));
-    assert_eq!(with["messages"][0]["content"][2]["text"], json!("p"));
+    assert_eq!(with["messages"][0]["content"][1]["text"], json!("p"));
     assert_eq!(with["dry_multiplier"], json!(0.8f32));
     assert_eq!(with["dry_allowed_length"], json!(4));
     assert_eq!(with["dry_base"], json!(2.0f32));
@@ -1048,6 +1053,7 @@ fn ocr_image_resolves_temperature_default_and_override() {
             base_url: format!("http://127.0.0.1:{port}"),
             api_key: None,
             model: None,
+            ..Default::default()
         };
         let opts = crate::OcrOptions::default();
         if stream {
@@ -1092,7 +1098,6 @@ fn ocr_image_resolves_temperature_default_and_override() {
             json!([{
                 "role": "user",
                 "content": [
-                    { "type": "text", "text": "<PAGE>" },
                     { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } },
                     { "type": "text", "text": "Multi page parsing." }
                 ]
@@ -1197,6 +1202,7 @@ fn ocr_image_flags_truncated_from_finish_reason() {
             base_url: format!("http://127.0.0.1:{port}"),
             api_key: None,
             model: None,
+            ..Default::default()
         };
         let out = ep
             .ocr_image(
@@ -1234,9 +1240,9 @@ fn sse_streaming_flags_truncated_from_finish_reason() {
     use std::net::TcpListener;
 
     let sse_body = concat!(
-        "data: {\"choices\":[{\"delta\":{\"content\":\"loop\"}}]}\r\n",
-        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\r\n",
-        "data: [DONE]\r\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"loop\"}}]}\r\n\r\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\r\n\r\n",
+        "data: [DONE]\r\n\r\n",
     );
     let http_response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",

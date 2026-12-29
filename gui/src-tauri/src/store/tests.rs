@@ -6,6 +6,52 @@ fn mem_db() -> Connection {
     crate::db::mem_db()
 }
 
+#[test]
+fn incomplete_finish_persists_actual_plan_and_artifacts_without_rewriting_legacy_modes() {
+    let conn = mem_db();
+    let old = job("legacy", "old.md");
+    db::insert(&conn, &old).unwrap();
+    let mut current = job("current", "");
+    current.status = "running".into();
+    current.options.effective_config = Some(serde_json::json!({"processingMode":"auto"}));
+    db::insert(&conn, &current).unwrap();
+    let snapshot = serde_json::json!({"requestedProcessingMode":"auto","actualProcessingMode":"pages",
+        "completeness":"incomplete","completedPages":1,"expectedPages":11,"stopReason":"length",
+        "plan":{"windows":[{"source_pages":[5]}],"profile":"pinned_llama","verified":false}});
+    let metrics = JobMetrics {
+        effective_config: Some(snapshot.clone()),
+        page_count: Some(1),
+        artifacts: vec![types::Artifact {
+            kind: types::ArtifactKind::LayoutJson,
+            path: "doc.layout.json".into(),
+        }],
+        ..Default::default()
+    };
+    db::update_status(
+        &conn,
+        "current",
+        "incomplete",
+        "partial.md",
+        "length",
+        300,
+        &metrics,
+    )
+    .unwrap();
+    let all = db::list(&conn).unwrap();
+    let current = all.iter().find(|j| j.id == "current").unwrap();
+    assert_eq!(current.status, "incomplete");
+    assert_eq!(current.options.effective_config.as_ref(), Some(&snapshot));
+    assert_eq!(current.page_count, Some(1));
+    assert_eq!(current.artifacts[0].kind, types::ArtifactKind::LayoutJson);
+    assert!(all
+        .iter()
+        .find(|j| j.id == "legacy")
+        .unwrap()
+        .options
+        .effective_config
+        .is_none());
+}
+
 fn job(id: &str, out: &str) -> Job {
     Job {
         artifacts: Vec::new(),

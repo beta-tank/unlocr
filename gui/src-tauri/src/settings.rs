@@ -115,6 +115,15 @@ pub struct Settings {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Configuration {
+    pub processing_mode: unlocr::ProcessingMode,
+    pub pages_per_request: Option<usize>,
+    pub max_output_tokens: Option<u32>,
+    pub save_document: bool,
+    pub remote_profile: unlocr::server::ProtocolProfile,
+    pub sglang_processor: String,
+    pub sglang_revision: String,
+    pub sglang_crop_mode: bool,
+    pub sglang_max_page_tokens: Option<u32>,
     pub save_layout_pdf: bool,
     pub configuration_version: u32,
     pub stock_model_profile: String,
@@ -133,6 +142,15 @@ pub struct Configuration {
 impl Default for Configuration {
     fn default() -> Self {
         Self {
+            processing_mode: Default::default(),
+            pages_per_request: None,
+            max_output_tokens: None,
+            save_document: false,
+            remote_profile: Default::default(),
+            sglang_processor: String::new(),
+            sglang_revision: String::new(),
+            sglang_crop_mode: false,
+            sglang_max_page_tokens: None,
             configuration_version: 2,
             save_layout_pdf: false,
             stock_model_profile: "atomicchat/unlimited-ocr-2".into(),
@@ -480,6 +498,41 @@ pub fn save_settings(settings: &Settings) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pre_multipage_json_defaults_preserve_overrides_and_history_without_schema_changes() {
+        let conn = mem_db();
+        let mut s = Settings {
+            repeat_penalty: Some(1.15),
+            ..Default::default()
+        };
+        s.configuration.repetition_profile = "manual".into();
+        s.configuration.local_config =
+            serde_json::json!({"chatTemplate":"custom", "dryPenaltyLastN":-1});
+        persist(&conn, &s).unwrap();
+        conn.execute("UPDATE settings SET configuration_json = ?1", [r#"{"configurationVersion":2,"repetitionProfile":"manual","localConfig":{"chatTemplate":"custom","dryPenaltyLastN":-1}}"#]).unwrap();
+        crate::db::init_conn(&conn).unwrap();
+        let mut restored = fetch(&conn).unwrap();
+        assert_eq!(
+            restored.configuration.processing_mode,
+            unlocr::ProcessingMode::Auto
+        );
+        assert_eq!(
+            restored.configuration.remote_profile,
+            unlocr::server::ProtocolProfile::GenericOpenAi
+        );
+        assert_eq!(restored.configuration.local_config["dryPenaltyLastN"], -1);
+        assert_eq!(restored.repeat_penalty, Some(1.15));
+        restored.configuration.processing_mode = unlocr::ProcessingMode::Windowed;
+        restored.configuration.pages_per_request = Some(2);
+        restored.configuration.max_output_tokens = Some(16000);
+        restored.configuration.save_document = true;
+        persist(&conn, &restored).unwrap();
+        assert_eq!(
+            serde_json::to_value(fetch(&conn).unwrap()).unwrap(),
+            serde_json::to_value(restored).unwrap()
+        );
+    }
 
     fn legacy_db(preset: &str, custom: bool, key: &str) -> Connection {
         let conn = mem_db();

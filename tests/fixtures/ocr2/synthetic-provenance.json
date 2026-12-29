@@ -1,0 +1,16 @@
+{
+  "evidence_kind": "SYNTHETIC-NOT-INFERENCE",
+  "generator": "scripts/ocr2_probe.py fixtures",
+  "model_execution": false,
+  "expected_page_markers": 3,
+  "warning": "Transport/parser stimulus only, not a captured model response or semantic OCR reference.",
+  "pins_expected_not_attested": {
+    "llama_commit": "7aca0d2ea8d92b56911233b822db01f9fbb1ae50",
+    "llama_release": "b11913",
+    "managed_release": "llama-ocr2-b11913-20261109",
+    "gguf_revision": "b2cda9bb25ad9dd5585194a528d66a8f2d068c54",
+    "upstream_infer_revision": "64e6f066023b305ab03860603a9cf358a8b70148",
+    "upstream_card_revision": "0480966938291445591f69f08a13b041c073a96a",
+    "sglang_wheel": "sglang-0.5.20.dev13+g75b9b06b02-py3-none-any.whl"
+  }
+}

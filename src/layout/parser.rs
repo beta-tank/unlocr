@@ -3,6 +3,8 @@
 //! Syntax and continuation rules follow Baidu's process_unlimitedOCR2.py at
 //! 64e6f066023b305ab03860603a9cf358a8b70148. Unlike its Markdown converter,
 //! this parser retains empty pages, HTML, unknown labels and damaged text.
+//! Explicit same-level cross_title/append_title chains are also supported;
+//! unlike benchmark normalization, plain unrelated titles are never combined.
 use super::{BoundingBox, LayoutBlock, LayoutDiagnostic, LayoutDocument, LayoutPage};
 use std::collections::{HashMap, HashSet};
 
@@ -168,7 +170,11 @@ pub fn parse_layout(raw: &str, width_pt: f32, height_pt: f32) -> LayoutDocument 
         if let Some(t) = tag(&raw[offset..]) {
             if t.token == Token::Page {
                 // A leading PAGE introduces page 1, rather than an extra blank page.
-                if saw_page || !raw[start..offset].trim().is_empty() {
+                if saw_page
+                    || !super::framing::strip_start(&raw[start..offset])
+                        .trim()
+                        .is_empty()
+                {
                     segments.push(&raw[start..offset]);
                 }
                 saw_page = true;
@@ -443,6 +449,11 @@ fn parse_page(
     next_id: &mut usize,
     doc: &mut LayoutDocument,
 ) -> Vec<LayoutBlock> {
+    // Work on a derived view of the physical page. LayoutPage.raw above must
+    // retain the exact segment, including visible --special framing tokens.
+    // Do this before finding headers, not once per block: a marker quoted in
+    // an earlier block is ordinary content, not a response terminator.
+    let text = super::framing::strip(text);
     let mut headers = Vec::new();
     let mut pos = 0;
     let mut bare_allowed = true;
@@ -563,7 +574,7 @@ fn parse_page(
 }
 
 fn mergeable(kind: &str) -> bool {
-    kind == "title" || base(kind) == "text"
+    matches!(base(kind), "title" | "text")
 }
 
 fn link_continuations(doc: &mut LayoutDocument) {
@@ -573,13 +584,13 @@ fn link_continuations(doc: &mut LayoutDocument) {
         .filter(|p| p.blocks.iter().any(|b| base(&b.kind) == "table"))
         .map(|p| p.number)
         .collect();
-    let mut tails: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut tails: HashMap<String, (usize, usize, Option<u8>)> = HashMap::new();
     let mut issues = Vec::new();
     let mut additional_edges = Vec::new();
     for page in &mut doc.pages {
         for block in &mut page.blocks {
             let kind = base(&block.kind);
-            if !matches!(kind, "text" | "table") {
+            if !matches!(kind, "text" | "table" | "title") {
                 if block.kind.starts_with("append_") {
                     issues.push((
                         page.number,
@@ -590,17 +601,21 @@ fn link_continuations(doc: &mut LayoutDocument) {
                 continue;
             }
             if block.kind.starts_with("append_") {
-                let tail = tails.get(kind).copied().filter(|(_, previous_page)| {
-                    kind != "table"
-                        || !(previous_page + 1..page.number).any(|p| table_pages.contains(&p))
-                });
-                if let Some((id, _)) = tail {
+                let tail = tails
+                    .get(kind)
+                    .copied()
+                    .filter(|(_, previous_page, level)| {
+                        (kind != "table"
+                            || !(previous_page + 1..page.number).any(|p| table_pages.contains(&p)))
+                            && (kind != "title" || *level == block.level)
+                    });
+                if let Some((id, _, _)) = tail {
                     if block.continuation_of.is_none() {
                         block.continuation_of = Some(id);
                     } else {
                         additional_edges.push((block.id, id));
                     }
-                    tails.insert(kind.into(), (block.id, page.number));
+                    tails.insert(kind.into(), (block.id, page.number, block.level));
                 } else {
                     tails.remove(kind);
                     issues.push((
@@ -610,7 +625,10 @@ fn link_continuations(doc: &mut LayoutDocument) {
                     ));
                 }
             } else if block.kind.starts_with("cross_") || kind == "table" {
-                tails.insert(kind.into(), (block.id, page.number));
+                // Same-level explicit cross_title/append_title is a fidelity
+                // extension to upstream's text/table chains. Plain titles never
+                // open a chain and different heading levels never auto-link.
+                tails.insert(kind.into(), (block.id, page.number, block.level));
             }
         }
     }

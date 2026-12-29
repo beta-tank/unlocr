@@ -74,7 +74,14 @@ pub(crate) async fn load_model(
     model_file: Option<String>,
     mmproj_file: Option<String>,
     vision_mode: Option<String>,
+    remote_profile: Option<unlocr::server::ProtocolProfile>,
+    sglang: Option<unlocr::server::SglangOcr2Config>,
 ) -> Result<ModelStatus, String> {
+    let (remote_profile, sglang) = if mode == "remote" {
+        resolve_remote_profile(remote_profile.unwrap_or_default(), sglang, model.as_deref())?
+    } else {
+        (unlocr::server::ProtocolProfile::PinnedLlama, None)
+    };
     let llama_override = llama_bin
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from);
@@ -135,6 +142,8 @@ pub(crate) async fn load_model(
                     base_url: base.clone(),
                     api_key: real_key,
                     model: model.filter(|m| !m.trim().is_empty()),
+                    profile: remote_profile,
+                    sglang,
                 };
                 if let Err(e) = ep.probe() {
                     eprintln!("[load_model] remote probe failed (continuing): {e}");
@@ -144,6 +153,12 @@ pub(crate) async fn load_model(
                     mode: "remote".into(),
                     base_url: Some(public_url.clone()),
                     model: ep.model.clone(),
+                    remote_profile: ep.profile,
+                    sglang: ep.sglang.clone(),
+                    vision_mode: ep
+                        .sglang
+                        .as_ref()
+                        .map(|c| if c.crop_mode { "gundam" } else { "base" }.into()),
                     ..Default::default()
                 };
                 (
@@ -216,6 +231,12 @@ pub(crate) async fn load_model(
                     chat_template.as_deref(),
                 )
                 .map_err(|e| e.to_string())?;
+                // Capture exact bytes at load time so history is reproducible even
+                // for external engines/custom GGUFs; not protocol verification.
+                let provenance = unlocr::server::ImageOcr::document_provenance(&srv);
+                let model_sha256 = provenance.model_sha256;
+                let projector_sha256 = provenance.projector_sha256;
+                let engine_sha256 = provenance.engine_sha256;
 
                 let _ = app.emit("ocr://server-ready", ServerReady { port });
                 let label = match model_override.as_deref() {
@@ -237,6 +258,13 @@ pub(crate) async fn load_model(
                     image_max_tokens,
                     chat_template: chat_template.clone(),
                     vision_mode: Some(vision_mode.clone()),
+                    remote_profile: unlocr::server::ProtocolProfile::PinnedLlama,
+                    protocol_verified: false,
+                    sglang: None,
+                    model_sha256,
+                    projector_sha256,
+                    engine_sha256,
+                    engine_path: Some(tools.llama_server.display().to_string()),
                 };
                 (
                     Backend::Local(srv),
@@ -327,6 +355,32 @@ pub(crate) fn model_status(state: State<'_, AppState>) -> ModelStatus {
     }
 }
 
+/// A profile is explicit wire policy, never proof of successful inference.
+fn resolve_remote_profile(
+    profile: unlocr::server::ProtocolProfile,
+    config: Option<unlocr::server::SglangOcr2Config>,
+    model: Option<&str>,
+) -> Result<
+    (
+        unlocr::server::ProtocolProfile,
+        Option<unlocr::server::SglangOcr2Config>,
+    ),
+    String,
+> {
+    if profile != unlocr::server::ProtocolProfile::SglangOcr2 {
+        return Ok((profile, None));
+    }
+    let config = config.ok_or("SGLang OCR2 requires the opaque Python-generated processor configuration and its server revision; select Generic OpenAI if unavailable")?;
+    if config.custom_logit_processor.trim().is_empty()
+        || config.processor_revision.trim().is_empty()
+        || model.is_none_or(|s| s.trim().is_empty())
+        || config.max_page_tokens == 0
+    {
+        return Err("SGLang OCR2 requires a nonempty processor, revision, served model name, and positive max_page_tokens".into());
+    }
+    Ok((profile, Some(config)))
+}
+
 /// Resolve load-time policy before spawning/downloading anything. Old numeric
 /// limits are ignored unless the caller explicitly selects expert mode.
 fn resolve_load_options(
@@ -362,6 +416,44 @@ fn resolve_load_options(
 #[cfg(test)]
 mod tests {
     use super::resolve_load_options;
+
+    #[test]
+    fn explicit_sglang_requires_real_configuration_and_stays_unverified() {
+        use unlocr::server::{ProtocolProfile, SglangOcr2Config};
+        assert!(
+            super::resolve_remote_profile(ProtocolProfile::SglangOcr2, None, Some("served"))
+                .is_err()
+        );
+        let config = SglangOcr2Config {
+            custom_logit_processor: " opaque\nPython artifact ".into(),
+            processor_revision: "matching-wheel".into(),
+            crop_mode: false,
+            max_page_tokens: 8000,
+        };
+        assert!(super::resolve_remote_profile(
+            ProtocolProfile::SglangOcr2,
+            Some(config.clone()),
+            None
+        )
+        .is_err());
+        let (profile, applied) = super::resolve_remote_profile(
+            ProtocolProfile::SglangOcr2,
+            Some(config.clone()),
+            Some("served"),
+        )
+        .unwrap();
+        assert_eq!(
+            applied.unwrap().custom_logit_processor,
+            config.custom_logit_processor
+        );
+        assert!(!profile.capabilities().verified);
+        assert!(
+            super::resolve_remote_profile(ProtocolProfile::GenericOpenAi, Some(config), None)
+                .unwrap()
+                .1
+                .is_none()
+        );
+    }
 
     #[test]
     fn stock_template_and_vision_ignore_stale_v1_controls() {

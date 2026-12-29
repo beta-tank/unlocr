@@ -3,7 +3,8 @@
 // queued paths), and the Library drag-drop importer.
 
 import { requireTauri } from "./tauri.js";
-import { runOcrOnPath } from "./run_ocr.js";
+import { runOcrOnPath, runOcrOnImages } from "./run_ocr.js";
+import { assembleImageDocument } from "./image_document.js";
 import { jobBaseName } from "./paths.js";
 import { isAcceptedInputPath } from "./formats.js";
 
@@ -29,6 +30,25 @@ export function wireRunButton(ui, mdPane, unlistensRef, getQueuedPaths) {
   const runBtn = document.getElementById("runBtn");
   const pathInput = document.getElementById("pdfPath");
   if (!runBtn) return;
+
+  document.getElementById("imageDocumentBtn")?.addEventListener("click", async () => {
+    if (runInFlight || ui.isRunning()) {
+      ui.setStatus(tr("run.alreadyRunning"));
+      return;
+    }
+    runInFlight = true;
+    try {
+      const ordered = await assembleImageDocument(getQueuedPaths?.() || []);
+      if (!ordered) return;
+      const dir = document.getElementById("outFolder")?.value || "";
+      const file = document.getElementById("outFile")?.value || "";
+      await runOcrOnImages(ordered, ui, mdPane, unlistensRef, { dir, file });
+    } catch (error) {
+      ui.fail(String(error));
+    } finally {
+      runInFlight = false;
+    }
+  });
 
   runBtn.addEventListener("click", (event) => {
     if (ui.isRunning()) {

@@ -26,6 +26,7 @@ pub(crate) fn process_single_input(
     app: &AppHandle,
     state: &AppState,
     input: &str,
+    ordered_images: Option<&[PathBuf]>,
     opts: &OcrOptions,
     job_opts: &JobOptions,
     mode: OutputMode,
@@ -37,156 +38,283 @@ pub(crate) fn process_single_input(
     combined_acc: &mut String,
     artifacts_acc: &mut Vec<Artifact>,
     warnings_acc: &mut Vec<String>,
+    effective_config: &mut serde_json::Value,
 ) -> Result<Option<()>, String> {
     let input_path = PathBuf::from(input);
 
-    let job = match store::start_job(input, job_opts.clone()) {
-        Ok(j) => Some(j),
-        Err(e) => {
-            eprintln!("[run_ocr] start_job failed for {input}: {e}");
-            None
-        }
-    };
-    emit_jobs_changed(app);
+    with_required_history(
+        input,
+        || store::start_job(input, job_opts.clone()),
+        |job| {
+            emit_jobs_changed(app);
 
-    const FLUSH_CHARS: usize = 256;
-    let app_for_progress = app.clone();
-    let mut buf = String::new();
-    let mut buf_page = 0usize;
-    let mut on_progress = |p: Progress| match p {
-        Progress::Rasterizing { page, total } => {
-            let _ = app_for_progress.emit("ocr://rasterizing", RasterizeProgress { page, total });
-        }
-        Progress::PdfRendering { completed, total } => {
-            let _ = app_for_progress.emit(
+            const FLUSH_CHARS: usize = 256;
+            let app_for_progress = app.clone();
+            let mut buf = String::new();
+            let mut buf_page = 0usize;
+            let mut on_progress = |p: Progress| {
+                if let Some((event, payload)) = super::types::document_progress(&p) {
+                    let _ = app_for_progress.emit(event, payload);
+                }
+                match p {
+                    Progress::Rasterizing { page, total } => {
+                        let _ = app_for_progress
+                            .emit("ocr://rasterizing", RasterizeProgress { page, total });
+                    }
+                    Progress::PdfRendering { completed, total } => {
+                        let _ = app_for_progress.emit(
+                            "ocr://status",
+                            StatusMsg {
+                                message: format!("rendering layout PDF… {completed}/{total} pages"),
+                            },
+                        );
+                    }
+                    Progress::Page { page, total } => {
+                        if !buf.is_empty() {
+                            let _ = app_for_progress.emit(
+                                "ocr://partial-text",
+                                PartialText {
+                                    page: buf_page,
+                                    chunk: std::mem::take(&mut buf),
+                                },
+                            );
+                        }
+                        let _ = app_for_progress.emit("ocr://page", PageProgress { page, total });
+                    }
+                    Progress::PartialText { page, chunk } => {
+                        buf_page = page;
+                        let had_newline = chunk.contains('\n');
+                        buf.push_str(&chunk);
+                        if buf.len() >= FLUSH_CHARS || had_newline {
+                            let _ = app_for_progress.emit(
+                                "ocr://partial-text",
+                                PartialText {
+                                    page: buf_page,
+                                    chunk: std::mem::take(&mut buf),
+                                },
+                            );
+                        }
+                    }
+                    Progress::Truncated { page } => {
+                        let is_local = matches!(lm.backend, Backend::Local(_));
+                        let _ = app_for_progress
+                            .emit("ocr://page-truncated", Truncated { page, is_local });
+                    }
+                    Progress::Plan { .. }
+                    | Progress::WindowStarted { .. }
+                    | Progress::WindowCompleted { .. }
+                    | Progress::PageCompleted { .. }
+                    | Progress::Incomplete { .. }
+                    | Progress::Download { .. }
+                    | Progress::ServerReady { .. } => {}
+                }
+            };
+
+            // Planning precedes bounded rasterization and inference in the shared core.
+            let _ = app.emit(
                 "ocr://status",
                 StatusMsg {
-                    message: format!("rendering layout PDF… {completed}/{total} pages"),
+                    message: "planning selected pages and preparing images…".to_string(),
                 },
             );
-        }
-        Progress::Page { page, total } => {
-            if !buf.is_empty() {
-                let _ = app_for_progress.emit(
-                    "ocr://partial-text",
-                    PartialText {
-                        page: buf_page,
-                        chunk: std::mem::take(&mut buf),
-                    },
-                );
-            }
-            let _ = app_for_progress.emit("ocr://page", PageProgress { page, total });
-        }
-        Progress::PartialText { page, chunk } => {
-            buf_page = page;
-            let had_newline = chunk.contains('\n');
-            buf.push_str(&chunk);
-            if buf.len() >= FLUSH_CHARS || had_newline {
-                let _ = app_for_progress.emit(
-                    "ocr://partial-text",
-                    PartialText {
-                        page: buf_page,
-                        chunk: std::mem::take(&mut buf),
-                    },
-                );
-            }
-        }
-        Progress::Truncated { page } => {
-            let is_local = matches!(lm.backend, Backend::Local(_));
-            let _ = app_for_progress.emit("ocr://page-truncated", Truncated { page, is_local });
-        }
-        _ => {}
-    };
 
-    // ocr_pages rasterizes EVERY page with pdftoppm before the first
-    // page event; on a big PDF that is a long silent gap. Tell the popup
-    // so it does not look hung on "starting…".
-    let _ = app.emit(
-        "ocr://status",
-        StatusMsg {
-            message: "rasterizing pages…".to_string(),
-        },
-    );
+            // Run metadata for the Library run-detail dialog: which engine ran it, the
+            // output layout, and wall-clock duration (measured from just before OCR, so it
+            // covers rasterize + inference). page_count records completed selected pages.
+            let backend_label = if matches!(lm.backend, Backend::Local(_)) {
+                "local"
+            } else {
+                "remote"
+            };
+            let output_mode_label = match mode {
+                OutputMode::Single => "single",
+                OutputMode::Pages => "pages",
+                OutputMode::Both => "both",
+            };
+            let started = std::time::Instant::now();
+            let make_metrics = |page_count: Option<u32>| JobMetrics {
+                page_count,
+                duration_ms: Some(started.elapsed().as_millis() as u64),
+                backend: backend_label.to_string(),
+                output_mode: output_mode_label.to_string(),
+                ..Default::default()
+            };
 
-    // Run metadata for the Library run-detail dialog: which engine ran it, the
-    // output layout, and wall-clock duration (measured from just before OCR, so it
-    // covers rasterize + inference). page_count is filled at finish from out.pages.
-    let backend_label = if matches!(lm.backend, Backend::Local(_)) {
-        "local"
-    } else {
-        "remote"
-    };
-    let output_mode_label = match mode {
-        OutputMode::Single => "single",
-        OutputMode::Pages => "pages",
-        OutputMode::Both => "both",
-    };
-    let started = std::time::Instant::now();
-    let make_metrics = |page_count: Option<u32>| JobMetrics {
-        page_count,
-        duration_ms: Some(started.elapsed().as_millis() as u64),
-        backend: backend_label.to_string(),
-        output_mode: output_mode_label.to_string(),
-        ..Default::default()
-    };
+            let should_cancel = || state.cancel.load(Ordering::SeqCst);
+            // A failed later window still needs earlier page images for its automatic
+            // document checkpoint. This is a resource-lifetime policy, not a change to
+            // the user's save-document choice or inference strategy.
+            let execution_opts = resource_retaining_options(opts);
+            let outcome = match &lm.backend {
+                Backend::Local(srv) => execute_input(
+                    srv,
+                    pdftoppm,
+                    &input_path,
+                    ordered_images,
+                    &execution_opts,
+                    &mut on_progress,
+                    &should_cancel,
+                ),
+                Backend::Remote(ep) => execute_input(
+                    ep,
+                    pdftoppm,
+                    &input_path,
+                    ordered_images,
+                    &execution_opts,
+                    &mut on_progress,
+                    &should_cancel,
+                ),
+            };
 
-    let should_cancel = || state.cancel.load(Ordering::SeqCst);
-    let outcome = match &lm.backend {
-        Backend::Local(srv) => unlocr::ocr_pages(
-            srv,
-            pdftoppm,
-            &input_path,
-            opts,
-            &mut on_progress,
-            &should_cancel,
-        ),
-        Backend::Remote(ep) => unlocr::ocr_pages(
-            ep,
-            pdftoppm,
-            &input_path,
-            opts,
-            &mut on_progress,
-            &should_cancel,
-        ),
-    };
-
-    let out = match outcome {
-        _ if should_cancel() => {
-            if let Ok(out) = &outcome {
-                if let Some(dir) = &out.kept_images {
-                    let _ = std::fs::remove_dir_all(dir);
+            let mut out = match outcome {
+                Err(_) if should_cancel() => {
+                    let _ = store::finish_job(
+                        &job.id,
+                        "failed",
+                        "",
+                        "stopped by user",
+                        &make_metrics(None),
+                    );
+                    emit_jobs_changed(app);
+                    return Ok(None);
                 }
-            }
-            if let Some(j) = &job {
-                let _ =
-                    store::finish_job(&j.id, "failed", "", "stopped by user", &make_metrics(None));
-                emit_jobs_changed(app);
-            }
-            return Ok(None);
-        }
-        Ok(v) => v,
-        Err(e) => {
-            let msg = format!("{}: {}", input_path.display(), e);
-            if let Some(j) = &job {
-                let _ = store::finish_job(&j.id, "failed", "", &msg, &make_metrics(None));
-                emit_jobs_changed(app);
-            }
-            return Err(msg);
-        }
-    };
+                Ok(v) => v,
+                Err(e) => {
+                    let msg = format!("{}: {}", input_path.display(), e);
+                    let _ = store::finish_job(&job.id, "failed", "", &msg, &make_metrics(None));
+                    emit_jobs_changed(app);
+                    return Err(msg);
+                }
+            };
+            super::types::apply_loaded_provenance(&mut out, &lm.effective_config);
 
-    if let Some(dir) = out.kept_images.as_ref() {
-        let _ = app.emit(
-            "ocr://images-kept",
-            ImagesKept {
-                dir: dir.display().to_string(),
-            },
-        );
+            let input_stem = input_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("output");
+            let base_stem = if ordered_images.is_some() {
+                format!("{input_stem}-document")
+            } else {
+                input_stem.into()
+            };
+
+            let stopped = should_cancel() || out.stop_reason.as_deref() == Some("cancelled");
+            let saved = persist_output(
+                &out,
+                opts,
+                &OutputTarget {
+                    directory: out_dir,
+                    explicit: out_file,
+                    stem: &base_stem,
+                    mode,
+                },
+                effective_config,
+                stopped,
+                &mut |saved| {
+                    if let Ok(mut allow) = state.read_allow.lock() {
+                        allow.extend(
+                            saved
+                                .artifacts
+                                .iter()
+                                .filter_map(|a| std::fs::canonicalize(&a.path).ok()),
+                        );
+                    }
+                    let mut metrics = make_metrics(u32::try_from(out.completed_pages).ok());
+                    metrics.effective_config = Some(saved.effective_config.clone());
+                    metrics.artifacts = saved.artifacts.clone();
+                    metrics.warnings = saved.warnings.clone();
+                    let result = store::finish_job(
+                        &job.id,
+                        saved.status,
+                        &saved.primary,
+                        &saved.error,
+                        &metrics,
+                    );
+                    emit_jobs_changed(app);
+                    result
+                },
+                &mut |event, payload| {
+                    let _ = app.emit(event, payload);
+                },
+            )?;
+            results.extend(saved.paths);
+            *combined_acc = out.combined;
+            artifacts_acc.extend(saved.artifacts);
+            warnings_acc.extend(saved.warnings);
+            Ok(if stopped || should_cancel() {
+                None
+            } else {
+                Some(())
+            })
+        },
+    )
+}
+
+/// No resource allocation or inference may precede the required history row.
+fn with_required_history<J, T>(
+    input: &str,
+    start: impl FnOnce() -> Result<J, String>,
+    run: impl FnOnce(J) -> Result<T, String>,
+) -> Result<T, String> {
+    let job = start().map_err(|error| {
+        format!("Could not persist run history for {input}; OCR was not started: {error}")
+    })?;
+    run(job)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_input<S: unlocr::server::ImageOcr, P: FnMut(Progress)>(
+    backend: &S,
+    pdftoppm: &Path,
+    input: &Path,
+    ordered_images: Option<&[PathBuf]>,
+    opts: &OcrOptions,
+    progress: &mut P,
+    cancel: &dyn Fn() -> bool,
+) -> unlocr::Res<unlocr::OcrOutput> {
+    match ordered_images {
+        Some(images) => unlocr::ocr_image_document(backend, images, opts, progress, cancel),
+        None => unlocr::ocr_pages(backend, pdftoppm, input, opts, progress, cancel),
     }
-    let base_stem = input_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("output");
+}
+
+fn resource_retaining_options(opts: &OcrOptions) -> OcrOptions {
+    OcrOptions {
+        save_document: true,
+        ..opts.clone()
+    }
+}
+
+struct OutputTarget<'a> {
+    directory: &'a Path,
+    explicit: Option<&'a str>,
+    stem: &'a str,
+    mode: OutputMode,
+}
+
+struct PersistedOutput {
+    paths: Vec<String>,
+    primary: String,
+    artifacts: Vec<Artifact>,
+    warnings: Vec<String>,
+    status: &'static str,
+    error: String,
+    effective_config: serde_json::Value,
+}
+
+/// The production worker and integration tests share this boundary: checkpoint,
+/// primary output, history, then exactly one terminal event. A write or history
+/// failure preserves recovery paths and never emits done or saved-incomplete.
+fn persist_output(
+    out: &unlocr::OcrOutput,
+    opts: &OcrOptions,
+    target: &OutputTarget<'_>,
+    effective_config: &mut serde_json::Value,
+    stopped: bool,
+    record: &mut dyn FnMut(&PersistedOutput) -> Result<(), String>,
+    emit: &mut dyn FnMut(&str, serde_json::Value),
+) -> Result<PersistedOutput, String> {
+    let stopped = stopped || out.stop_reason.as_deref() == Some("cancelled");
 
     let mut artifacts = Vec::new();
     let mut warnings: Vec<String> = out
@@ -197,122 +325,245 @@ pub(crate) fn process_single_input(
             None => format!("{}: {}", d.code, d.message),
         })
         .collect();
-    let (job_status, job_out, job_err): (&str, String, String) = if out_dir.as_os_str().is_empty()
-        && out_file.is_none()
-    {
-        // In-memory fallback (the frontend normally guarantees a
-        // non-empty out_dir): nothing written; carry the combined
-        // text so the review pane can still preview it.
-        *combined_acc = out.combined.clone();
-        if opts.save_layout_pdf {
-            warnings.push("PDF was not saved: no output directory was selected".into());
-        }
-        ("done", String::new(), String::new())
-    } else {
-        let set = match output_set(out_dir, out_file, base_stem, mode, opts.save_layout_pdf) {
-            Ok(set) => set,
-            Err(e) => {
-                if let Some(j) = &job {
-                    let _ = store::finish_job(
-                        &j.id,
-                        "failed",
-                        "",
-                        &e,
-                        &make_metrics(Some(out.pages.len() as u32)),
-                    );
-                    emit_jobs_changed(app);
-                }
-                return Err(e);
-            }
-        };
-        match unlocr::write_markdown_output(
-            mode,
-            &set.directory,
-            Some(&set.primary),
-            &set.stem,
-            &out,
-        ) {
-            Ok(paths) => {
-                // Allowlist every written file (single: 1, pages: N,
-                // both: N+1) so read_text_file can serve any of them.
-                // read_text_file canonicalizes its argument and checks
-                // exact membership, so store canonicalized abs paths.
-                let cwd = std::env::current_dir().ok();
-                let abs_strings: Vec<String> = paths
-                    .iter()
-                    .map(|p| {
-                        if let Ok(canonical) = std::fs::canonicalize(p) {
-                            canonical.display().to_string()
-                        } else if p.is_absolute() {
-                            p.display().to_string()
-                        } else {
-                            cwd.clone()
-                                .map(|c| c.join(p))
-                                .unwrap_or_else(|| p.clone())
-                                .display()
-                                .to_string()
-                        }
-                    })
-                    .collect();
-                if let Ok(mut g) = state.read_allow.lock() {
-                    for s in &abs_strings {
-                        let canon = std::fs::canonicalize(s).unwrap_or_else(|_| PathBuf::from(s));
-                        g.insert(canon);
-                    }
-                }
-                // Primary path for the job row: combined file first
-                // (single/both) or the first page file (pages).
-                let primary = abs_strings.first().cloned().unwrap_or_default();
-                artifacts.extend(abs_strings.iter().map(|path| Artifact {
-                    kind: ArtifactKind::Primary,
-                    path: path.clone(),
-                }));
-                if let Some(bytes) = &out.layout_pdf {
-                    match write_pdf_bytes(&set.pdf, bytes) {
-                        Ok(()) => artifacts.push(Artifact {
-                            kind: ArtifactKind::LayoutPdf,
-                            path: std::fs::canonicalize(&set.pdf)
-                                .unwrap_or_else(|_| set.pdf.clone())
-                                .display()
-                                .to_string(),
-                        }),
-                        Err(e) => warnings.push(format!("PDF save failed: {e}")),
-                    }
-                }
-                results.extend(abs_strings);
-                *combined_acc = out.combined.clone();
-                ("done", primary, String::new())
-            }
-            Err(e) => {
-                let msg = format!("failed to write output: {e}");
-                ("failed", String::new(), msg)
-            }
-        }
-    };
-
-    if let Some(j) = &job {
-        let page_count = Some(out.pages.len() as u32);
-        let mut metrics = make_metrics(page_count);
-        metrics.artifacts = artifacts.clone();
-        metrics.warnings = warnings.clone();
-        if let Err(e) = store::finish_job(&j.id, job_status, &job_out, &job_err, &metrics) {
-            warnings.push(format!("Could not persist run artifacts: {e}"));
-        }
-        emit_jobs_changed(app);
+    let incomplete = out.completeness != unlocr::Completeness::Complete;
+    if incomplete {
+        warnings.push(format!(
+            "Incomplete: {} ({}/{} pages completed)",
+            out.stop_reason.as_deref().unwrap_or("unknown stop reason"),
+            out.completed_pages,
+            out.expected_pages
+        ));
     }
-
-    if job_status == "failed" {
-        return Err(job_err);
-    }
-    artifacts_acc.extend(artifacts);
-    warnings_acc.extend(warnings);
-    let _ = app.emit(
-        "ocr://done",
-        OcrDone {
-            markdown: out.combined.clone(),
-        },
+    emit(
+        "ocr://status",
+        serde_json::json!({"message":"postprocessing complete; writing output…"}),
     );
-    Ok(Some(()))
+    let write_result = (|| -> Result<Vec<String>, String> {
+        if target.directory.as_os_str().is_empty() && target.explicit.is_none() {
+            return Err("Select an output directory to save OCR output".into());
+        }
+        let set = output_set(
+            target.directory,
+            target.explicit,
+            target.stem,
+            target.mode,
+            opts.save_layout_pdf,
+        )?;
+        save_output(
+            &set,
+            target.mode,
+            opts.save_document,
+            out,
+            &mut artifacts,
+            &mut warnings,
+        )
+    })();
+    let retained_images =
+        release_images(out, opts.keep_images, write_result.is_ok(), &mut warnings);
+    let (status, paths, error) = match write_result {
+        Ok(paths) => (
+            if incomplete { "incomplete" } else { "done" },
+            paths,
+            if incomplete {
+                out.stop_reason
+                    .clone()
+                    .unwrap_or_else(|| "incomplete".into())
+            } else {
+                String::new()
+            },
+        ),
+        Err(error) => ("failed", Vec::new(), error),
+    };
+    super::types::output_config(effective_config, out, &artifacts);
+    effective_config["source"] = serde_json::json!(out.source);
+    effective_config["persistenceStatus"] = status.into();
+    effective_config["persistenceError"] = if status == "failed" {
+        error.clone().into()
+    } else {
+        serde_json::Value::Null
+    };
+    effective_config["retainedImages"] = serde_json::json!(retained_images);
+    effective_config["resourceRetention"] = "until-output-persisted".into();
+    let mut saved = PersistedOutput {
+        primary: paths.first().cloned().unwrap_or_default(),
+        paths,
+        artifacts,
+        warnings,
+        status,
+        error,
+        effective_config: effective_config.clone(),
+    };
+    if saved.status == "failed" {
+        saved.error = recovery_error(&saved.error, &saved);
+        saved.effective_config["persistenceError"] = saved.error.clone().into();
+    }
+    if let Err(error) = record(&saved) {
+        let warning = format!("Could not persist run artifacts: {error}");
+        let failure = if saved.error.is_empty() {
+            warning.clone()
+        } else {
+            format!("{}; {warning}", saved.error)
+        };
+        saved.status = "failed";
+        saved.warnings.push(warning);
+        saved.error = recovery_error(&failure, &saved);
+        saved.effective_config["persistenceStatus"] = "failed".into();
+        saved.effective_config["persistenceError"] = saved.error.clone().into();
+        // A transient failure must not leave a success/running row behind. If
+        // storage is still unavailable, return recovery context via invoke Err.
+        if let Err(error) = record(&saved) {
+            let warning = format!("Could not record failed run status: {error}");
+            saved.warnings.push(warning.clone());
+            saved.error.push_str(&format!("; {warning}"));
+            saved.effective_config["persistenceError"] = saved.error.clone().into();
+        }
+    }
+    *effective_config = saved.effective_config.clone();
+    if let Some(dir) = retained_images {
+        emit(
+            "ocr://images-kept",
+            serde_json::to_value(ImagesKept {
+                dir: dir.display().to_string(),
+            })
+            .unwrap(),
+        );
+    }
+    if saved.status == "failed" {
+        return Err(saved.error);
+    }
+    if incomplete {
+        emit(
+            "ocr://incomplete",
+            serde_json::json!({
+                "markdown":out.combined,"reason":out.stop_reason,
+                "completed":out.completed_pages,"total":out.expected_pages,
+                "artifacts":effective_config["artifacts"], "stopped":stopped
+            }),
+        );
+    } else {
+        emit(
+            "ocr://done",
+            serde_json::to_value(OcrDone {
+                markdown: out.combined.clone(),
+            })
+            .unwrap(),
+        );
+    }
+    Ok(saved)
+}
+
+fn recovery_error(error: &str, saved: &PersistedOutput) -> String {
+    let mut paths = saved.paths.clone();
+    for artifact in &saved.artifacts {
+        if !paths.contains(&artifact.path) {
+            paths.push(artifact.path.clone());
+        }
+    }
+    if let Some(dir) = saved.effective_config["retainedImages"].as_str() {
+        paths.push(dir.to_string());
+    }
+    if paths.is_empty() {
+        error.to_string()
+    } else {
+        format!(
+            "{error}\nSaved files/resources remain recoverable at:\n{}",
+            paths.join("\n")
+        )
+    }
+}
+
+fn release_images(
+    out: &unlocr::OcrOutput,
+    keep: bool,
+    written: bool,
+    warnings: &mut Vec<String>,
+) -> Option<PathBuf> {
+    let dir = out.kept_images.as_ref()?;
+    if !keep && written {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return None,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => warnings.push(format!("Could not remove temporary page images: {error}")),
+        }
+    } else if !written {
+        warnings.push(format!(
+            "Output write failed; recoverable page images retained in {}",
+            dir.display()
+        ));
+    }
+    Some(dir.clone())
+}
+
+fn document_artifact_kind(path: &Path) -> ArtifactKind {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "resources")
+    {
+        ArtifactKind::Resource
+    } else if name == "layout.json" || name.ends_with(".layout.json") {
+        ArtifactKind::LayoutJson
+    } else if name == "manifest.json" || name.ends_with(".manifest.json") {
+        ArtifactKind::Manifest
+    } else if name.ends_with(".json") || name.ends_with(".txt") {
+        ArtifactKind::RawResponse
+    } else {
+        ArtifactKind::Resource
+    }
+}
+
+/// Generation is never a terminal success. This shared write boundary must
+/// succeed before the caller can emit done/incomplete; artifacts survive a later
+/// primary-output failure and are still recorded on the failed history row.
+fn save_output(
+    set: &OutputSet,
+    mode: OutputMode,
+    save_document: bool,
+    out: &unlocr::OcrOutput,
+    artifacts: &mut Vec<Artifact>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<String>, String> {
+    let mut add = |path: PathBuf, kind: ArtifactKind| -> Result<String, String> {
+        let path = path
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .display()
+            .to_string();
+        if !artifacts.iter().any(|a| a.path == path) {
+            artifacts.push(Artifact {
+                kind,
+                path: path.clone(),
+            });
+        }
+        Ok(path)
+    };
+    for path in &out.artifacts {
+        add(path.clone(), document_artifact_kind(path))?;
+    }
+    if save_document || out.completeness != unlocr::Completeness::Complete {
+        let saved: Vec<PathBuf> = unlocr::write_document_artifacts(&set.directory, &set.stem, out)
+            .map_err(|e| format!("failed to save document artifacts: {e}"))?;
+        for path in saved {
+            let kind = document_artifact_kind(&path);
+            add(path, kind)?;
+        }
+    }
+    let paths =
+        unlocr::write_markdown_output(mode, &set.directory, Some(&set.primary), &set.stem, out)
+            .map_err(|e| format!("failed to write output: {e}"))?
+            .into_iter()
+            .map(|p| add(p, ArtifactKind::Primary))
+            .collect::<Result<Vec<_>, _>>()?;
+    if let Some(bytes) = &out.layout_pdf {
+        match write_pdf_bytes(&set.pdf, bytes) {
+            Ok(()) => {
+                add(set.pdf.clone(), ArtifactKind::LayoutPdf)?;
+            }
+            Err(e) => warnings.push(format!("PDF save failed: {e}")),
+        }
+    }
+    Ok(paths)
 }
 
 struct OutputSet {
@@ -360,11 +611,11 @@ fn output_set(
         };
         let primary = directory.join(format!("{stem}.{ext}"));
         let pdf_path = directory.join(format!("{stem}.ocr.pdf"));
-        let occupied = |p: &Path| !matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
-        if (matches!(mode, OutputMode::Single | OutputMode::Both) && occupied(&primary))
+        if (matches!(mode, OutputMode::Single | OutputMode::Both) && occupied(&primary)?)
             || (matches!(mode, OutputMode::Pages | OutputMode::Both)
-                && occupied(&directory.join(&stem)))
-            || (pdf && (occupied(&pdf_path) || primary == pdf_path))
+                && occupied(&directory.join(&stem))?)
+            || (pdf && (occupied(&pdf_path)? || primary == pdf_path))
+            || occupied(&directory.join(format!("{stem}.document")))?
         {
             continue;
         }
@@ -378,6 +629,17 @@ fn output_set(
     Err("Too many output filename collisions".into())
 }
 
+fn occupied(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!(
+            "Cannot inspect output path {}: {error}",
+            path.display()
+        )),
+    }
+}
+
 fn write_pdf_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     unlocr::pdf_export::write_pdf_bytes(path, bytes, &|| false).map_err(|e| e.to_string())
 }
@@ -388,9 +650,90 @@ fn next_free_stem(out_dir: &Path, base: &str, mode: OutputMode) -> String {
 }
 
 #[cfg(test)]
+#[path = "worker_integration_tests.rs"]
+mod integration_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{next_free_stem, output_set, write_pdf_bytes};
     use unlocr::OutputMode;
+
+    #[test]
+    fn document_only_checkpoint_reserves_the_entire_output_set() {
+        for mode in [OutputMode::Single, OutputMode::Pages, OutputMode::Both] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir(dir.path().join("checkpoint.document")).unwrap();
+            let set = output_set(dir.path(), None, "checkpoint", mode, false).unwrap();
+            assert_eq!(set.stem, "checkpoint-2");
+        }
+    }
+
+    #[test]
+    fn incomplete_output_is_checkpointed_even_without_save_document_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = unlocr::OcrOutput {
+            completeness: unlocr::Completeness::Incomplete,
+            stop_reason: Some("length".into()),
+            expected_pages: 11,
+            completed_pages: 1,
+            combined: "available page".into(),
+            pages: vec![(5, "available page".into())],
+            document: Some(unlocr::layout::parse_layout(
+                "<PAGE>available page",
+                612.0,
+                792.0,
+            )),
+            raw_responses: vec![unlocr::RequestRecord {
+                source_pages: vec![5, 6],
+                raw: "<PAGE>available page<PAGE>partial".into(),
+                stop_reason: Some("length".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let set = output_set(dir.path(), None, "partial", OutputMode::Single, false).unwrap();
+        let mut artifacts = Vec::new();
+        let mut warnings = Vec::new();
+        let paths = super::save_output(
+            &set,
+            OutputMode::Single,
+            false,
+            &out,
+            &mut artifacts,
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), out.combined);
+        assert!(artifacts
+            .iter()
+            .any(|a| a.kind == crate::store::types::ArtifactKind::LayoutJson));
+        assert!(artifacts
+            .iter()
+            .any(|a| a.kind == crate::store::types::ArtifactKind::Manifest));
+        assert!(artifacts
+            .iter()
+            .any(|a| a.kind == crate::store::types::ArtifactKind::RawResponse));
+        assert!(artifacts
+            .iter()
+            .all(|a| std::path::Path::new(&a.path).is_file()));
+        // A later primary-output failure must not erase available checkpoints.
+        let blocked = output_set(dir.path(), None, "blocked", OutputMode::Single, false).unwrap();
+        std::fs::create_dir(&blocked.primary).unwrap();
+        let mut retained = Vec::new();
+        assert!(super::save_output(
+            &blocked,
+            OutputMode::Single,
+            false,
+            &out,
+            &mut retained,
+            &mut warnings
+        )
+        .is_err());
+        assert!(!retained.is_empty());
+        assert!(retained
+            .iter()
+            .all(|a| std::path::Path::new(&a.path).is_file()));
+    }
 
     #[test]
     fn output_set_versions_pdf_primary_and_pages_together_even_for_explicit_names() {

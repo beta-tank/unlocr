@@ -63,6 +63,70 @@ impl Registry {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SavedDocumentImport {
+    document: PickedFile,
+    resources: Vec<PickedFile>,
+}
+
+/// Re-export an app-produced document after restart without another model run.
+/// Only exact history artifacts may authorize the import or its image resources.
+#[tauri::command]
+pub(crate) async fn layout_import_artifact(
+    app: AppHandle,
+    path: String,
+) -> Result<SavedDocumentImport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let jobs = crate::store::load_jobs();
+        let (document, resources) = saved_document_files(&jobs, &path)?;
+        let state = app.state::<LayoutState>();
+        let mut registry = state.inner.lock().map_err(|e| e.to_string())?;
+        if registry.active.is_some() {
+            return Err("A layout export is already running".into());
+        }
+        Ok(SavedDocumentImport {
+            document: registry.register(document, "import"),
+            resources: resources
+                .into_iter()
+                .map(|p| registry.register(p, "resource"))
+                .collect(),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn saved_document_files(
+    jobs: &[crate::store::Job],
+    path: &str,
+) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    use crate::store::types::ArtifactKind;
+    let job = jobs
+        .iter()
+        .find(|j| {
+            j.artifacts
+                .iter()
+                .any(|a| a.kind == ArtifactKind::LayoutJson && a.path == path)
+        })
+        .ok_or("Unknown saved layout document")?;
+    let document = crate::cmd_store::authorized_artifact(jobs, path)?;
+    let mut resources = Vec::new();
+    for artifact in job
+        .artifacts
+        .iter()
+        .filter(|a| a.kind == ArtifactKind::Resource)
+    {
+        // Content-only export remains possible if a resource was removed or
+        // replaced. PDF export separately checks every referenced image against
+        // this exact allowlist and reports missing/unauthorized resources.
+        if let Ok(path) = crate::cmd_store::authorized_artifact(jobs, &artifact.path) {
+            resources.push(path);
+        }
+    }
+    Ok((document, resources))
+}
+
 fn extension(path: &Path) -> String {
     path.extension()
         .unwrap_or_default()
@@ -667,6 +731,63 @@ pub(crate) async fn layout_open_output(app: AppHandle, output_id: String) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_json_reexport_authorizes_only_the_same_runs_exact_resources() {
+        use crate::store::types::{Artifact, ArtifactKind};
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let json = root.join("saved.layout.json");
+        let image = root.join("saved.png");
+        let unrelated = root.join("unrelated.json");
+        let mut doc = unlocr::layout::parse_layout("<PAGE>Saved", 612.0, 792.0);
+        doc.pages[0].source_image = Some("saved.png".into());
+        fs::write(&json, serde_json::to_vec(&doc).unwrap()).unwrap();
+        fs::write(&image, b"resource").unwrap();
+        fs::write(&unrelated, b"private").unwrap();
+        let job = crate::store::Job {
+            id: "saved".into(),
+            input_path: "source.pdf".into(),
+            options: crate::store::JobOptions::from_opts("Q8_0", 8000, 144, "prompt", false),
+            status: "incomplete".into(),
+            output_path: String::new(),
+            error: "length".into(),
+            created_at: 1,
+            updated_at: 2,
+            page_count: Some(1),
+            duration_ms: Some(100),
+            backend: "local".into(),
+            output_mode: "single".into(),
+            warnings: vec![],
+            artifacts: vec![
+                Artifact {
+                    kind: ArtifactKind::LayoutJson,
+                    path: json.display().to_string(),
+                },
+                Artifact {
+                    kind: ArtifactKind::Resource,
+                    path: image.display().to_string(),
+                },
+            ],
+        };
+        let jobs = vec![job];
+        let (path, resources) = saved_document_files(&jobs, json.to_str().unwrap()).unwrap();
+        let restored = read_document(&path, (1.0, 1.0), &resources.into_iter().collect()).unwrap();
+        assert_eq!(restored.pages[0].width_pt, 612.0);
+        assert_eq!(restored.pages[0].source_image, Some(image.clone()));
+        assert!(saved_document_files(&jobs, unrelated.to_str().unwrap()).is_err());
+        fs::remove_file(image).unwrap();
+        let (path, resources) = saved_document_files(&jobs, json.to_str().unwrap()).unwrap();
+        assert!(resources.is_empty());
+        assert_eq!(
+            read_document_content(&path, (1.0, 1.0))
+                .unwrap()
+                .pages
+                .len(),
+            1
+        );
+        assert!(read_document(&path, (1.0, 1.0), &HashSet::new()).is_err());
+    }
 
     #[test]
     fn legacy_requests_default_to_pdf_and_text_ignores_geometry_options() {

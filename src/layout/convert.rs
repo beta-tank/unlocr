@@ -1,6 +1,6 @@
 //! Document conversion built on the same cleanup as OCR's `format_result`.
 use super::{LayoutBlock, LayoutDocument};
-use crate::{format_result, Res, ResultFormat};
+use crate::{output::clean_layout_content, Res, ResultFormat};
 use std::collections::HashMap;
 use std::{io::Write, path::Path};
 
@@ -61,35 +61,7 @@ pub fn format_layout_document_with_progress(
         return Err("Layout conversion supports Markdown or plaintext, not Raw".into());
     }
     check_cancel(should_cancel)?;
-    let mut pages = Vec::new();
-    // Raw-only JSON pages are useful imports too. Parse them rather than passing
-    // whole documents to the intentionally page-level format_result converter.
-    let mut next_id = doc
-        .pages
-        .iter()
-        .flat_map(|p| &p.blocks)
-        .map(|b| b.id)
-        .max()
-        .unwrap_or(0);
-    for page in &doc.pages {
-        check_cancel(should_cancel)?;
-        if page.blocks.is_empty() && !page.raw.trim().is_empty() {
-            let parsed = super::parse_layout(&page.raw, 612.0, 792.0);
-            let mut blocks: Vec<_> = parsed.pages.into_iter().flat_map(|p| p.blocks).collect();
-            let mut ids = HashMap::new();
-            for block in &mut blocks {
-                next_id = next_id.checked_add(1).ok_or("Layout block ID overflow")?;
-                ids.insert(block.id, next_id);
-                block.id = next_id;
-            }
-            for block in &mut blocks {
-                block.continuation_of = block.continuation_of.and_then(|id| ids.get(&id).copied());
-            }
-            pages.push(blocks);
-        } else {
-            pages.push(page.blocks.clone());
-        }
-    }
+    let pages = conversion_pages(doc, should_cancel)?;
     let mut ids = HashMap::new();
     let mut numbers = HashMap::new();
     let mut count = 0;
@@ -128,7 +100,10 @@ pub fn format_layout_document_with_progress(
         let mut rendered = Vec::new();
         for (block, _) in chunks {
             check_cancel(should_cancel)?;
-            let content = format_result(&clean_damaged_markers(&block.content), format);
+            let content = clean_layout_content(
+                &clean_damaged_markers(&block.content),
+                format == ResultFormat::Text,
+            );
             if content.trim().is_empty() {
                 continue;
             }
@@ -180,7 +155,43 @@ fn check_cancel(should_cancel: &dyn Fn() -> bool) -> Res<()> {
     }
 }
 
-fn root(mut i: usize, groups: &mut [usize]) -> usize {
+pub(super) fn conversion_pages(
+    doc: &LayoutDocument,
+    should_cancel: &dyn Fn() -> bool,
+) -> Res<Vec<Vec<LayoutBlock>>> {
+    let mut pages = Vec::new();
+    // Parse raw-only imports independently: page-local IDs must never create
+    // accidental links to blocks from another import/inference window.
+    let mut next_id = doc
+        .pages
+        .iter()
+        .flat_map(|p| &p.blocks)
+        .map(|b| b.id)
+        .max()
+        .unwrap_or(0);
+    for page in &doc.pages {
+        check_cancel(should_cancel)?;
+        if page.blocks.is_empty() && !page.raw.trim().is_empty() {
+            let parsed = super::parse_layout(&page.raw, 612.0, 792.0);
+            let mut blocks: Vec<_> = parsed.pages.into_iter().flat_map(|p| p.blocks).collect();
+            let mut ids = HashMap::new();
+            for block in &mut blocks {
+                next_id = next_id.checked_add(1).ok_or("Layout block ID overflow")?;
+                ids.insert(block.id, next_id);
+                block.id = next_id;
+            }
+            for block in &mut blocks {
+                block.continuation_of = block.continuation_of.and_then(|id| ids.get(&id).copied());
+            }
+            pages.push(blocks);
+        } else {
+            pages.push(page.blocks.clone());
+        }
+    }
+    Ok(pages)
+}
+
+pub(super) fn root(mut i: usize, groups: &mut [usize]) -> usize {
     while groups[i] != i {
         groups[i] = groups[groups[i]];
         i = groups[i];
@@ -188,13 +199,13 @@ fn root(mut i: usize, groups: &mut [usize]) -> usize {
     i
 }
 
-fn base(kind: &str) -> &str {
+pub(super) fn base(kind: &str) -> &str {
     kind.strip_prefix("cross_")
         .or_else(|| kind.strip_prefix("append_"))
         .unwrap_or(kind)
 }
 
-fn join_block(previous: &mut LayoutBlock, block: &LayoutBlock) -> bool {
+pub(super) fn join_block(previous: &mut LayoutBlock, block: &LayoutBlock) -> bool {
     if (base(&previous.kind) == "text" && base(&block.kind) == "text")
         || (base(&previous.kind) == "title"
             && base(&block.kind) == "title"
@@ -264,7 +275,7 @@ fn simple_table(content: &str) -> Option<(&str, &str)> {
 // must be removed before format_result, which would interpret it as a new
 // header and discard following text without a FORK. Normal metadata, heading,
 // HTML-table and plaintext cleanup remain format_result's responsibility.
-fn clean_damaged_markers(content: &str) -> String {
+pub(super) fn clean_damaged_markers(content: &str) -> String {
     let mut recovered = String::new();
     let mut rest = content;
     while let Some(start) = rest.find('<') {

@@ -2,6 +2,55 @@
 
 Desktop front end for `unlocr`. Wraps the core OCR pipeline; no OCR logic lives here.
 
+## OCR2 contract and acceptance boundary
+- Local weights are `AtomicChat/Unlimited-OCR-2-GGUF` at the revision/digests in
+  `src/model/mod.rs`; full remote weights are `baidu/Unlimited-OCR-2`. A served
+  model name may differ (`Unlimited-OCR-2` in official SGLang examples).
+- Processing strategy (Auto/Document/Windowed/Pages), result representation
+  (Markdown/Text/Raw), file layout (Single/Pages/Both) and vision policy are
+  independent. The default `Multi page parsing.` instruction is not a mode switch.
+- **Every current backend is unverified; Auto selects Pages.** Local `Server`
+  advertises pinned-llama capabilities, not real inference acceptance. Explicit
+  Document/Windowed are experimental on pinned-llama or configured sglang-ocr2;
+  generic OpenAI is single-page. Never infer capabilities from URL/model name or
+  successful `/health`/`/v1/models`/startup. An editable remote connection does not
+  install a backend or establish stock vLLM compatibility.
+- Use the shared planner/API, not GUI-specific budgeting. `max_tokens` remains
+  per-page, `max_output_tokens` is per-request and `pages_per_request` is a cap.
+  Local context is fixed 32768 with one sequence and no context shift; full KV
+  masking is not constant-memory/sparse execution. Independent windows lose
+  model context at boundaries and do not implement SGLang's server scheduler.
+- Physical layout/per-page/PDF exports preserve geometry, source numbers and blank
+  pages; logical combined Markdown/Text follows explicit continuation chains, not
+  inferred links across windows. Raw request records differ from derived page slices.
+  Shared `write_document_artifacts` persists layout/raw/manifest/resources; saved
+  partial output and provisional transcript must never produce a successful done
+  event. Terminal success follows completeness checks **and** successful writes.
+- Requested/effective mode, plan, counts, completeness/stop reason and artifacts
+  belong in effective config/history (`effective_run_config`/`output_config`). Do not label old history
+  as Document; absence of a field is not evidence of joint inference. Respect the
+  actual loaded backend/configuration rather than unsaved controls.
+- Backend profiles/SGLang processor configuration are explicit contracts. The opaque
+  processor must come from `to_str()` in the same customized serving wheel, with
+  its revision and crop/page-guard config. Never implement a serializer in the GUI.
+  Local embedded template owns PAGE/media markers; SGLang client owns its prefix.
+  No system prompt. Preserve source order and send the instruction once per request.
+- CLI names are kebab-case (`pinned-llama`, `sglang-ocr2`, `generic-openai`);
+  the serde/Tauri profile values are `pinned_llama`, `sglang_ocr2`, `generic_open_ai`.
+  Remote profile/processor controls belong to the loaded connection snapshot and
+  require reconnect, just like URL/model/key. Do not silently change a warm backend.
+- UI wiring: Advanced `optProcessingMode`, `optPagesPerRequest`,
+  `optMaxOutputTokens`, `optSaveDocument` feed the shared per-run options. Core
+  `Plan`, window started/completed, page-completed and incomplete-warning events
+  keep source page numbers distinct from completed/total selection counts.
+  `ocr://done` is reserved for a complete, successfully persisted result;
+  `ocr://incomplete-warning` is nonterminal. The live transcript is provisional.
+- Stage 0 and stage 7 acceptance are **not complete**. The real three-image CPU run
+  in `docs/OCR2_LOCAL_ACCEPTANCE.md` needed an isolated loader because the current
+  Linux pin requires GLIBC_2.43. Native preflight now fails before model download;
+  replacement assets, SGLang/GPU, long-document and live desktop acceptance remain
+  outstanding. Synthetic tests and headless compilation do not establish GUI/model quality.
+
 ## Layout
 - `src/`            Frontend: vanilla HTML/CSS + native ES modules, no bundler, no npm. Static.
   - `index.html`, `styles.css`; JS split into ES modules booted from `main.js`:
@@ -55,7 +104,7 @@ Desktop front end for `unlocr`. Wraps the core OCR pipeline; no OCR logic lives 
   path, renderer can't choose it); `export_markdown` shells pandoc. Dep-downloader commands
   in `src/cmd_run/tools.rs`: `list_tools` (status), `download_tool` (direct fetch), `host_os`,
   `brew_available`, `brew_install` (allowlisted formulae only). UI: direct Download where
-  `downloadable` (Win all; mac pandoc); else on mac an "Install with Homebrew" button when
+  `downloadable` (Windows x64 tools, macOS pandoc and available x64 llama pin); else on mac an "Install with Homebrew" button when
   `brew_available`, else copyable Homebrew guidance.
 - Job-store commands (`list_jobs`, `jobs_store_path`, `record_job`) wrap `src/store/mod.rs`;
   `record_job` fires after each run_ocr completes/fails. Defaults mirror `OcrOptions::default()`.
@@ -102,10 +151,11 @@ Desktop front end for `unlocr`. Wraps the core OCR pipeline; no OCR logic lives 
 - OS is compile-time only (the GUI ships per-platform, release-gui.yml). The frontend
   reads it via the `host_os` command; the Windows dep-download UI shows only when
   `list_tools` reports `downloadable`. Do NOT add runtime OS detection.
-- Engine backend mode + remote URL/key/model are read ONLY at `load_model` time (model
+- Engine backend mode + remote URL/key/model/profile/processor are read ONLY at `load_model` time (model
   is held warm); `run_ocr` uses the loaded server and does NOT re-read engine fields.
-  Backend picker is `#enginePreset` (llamacpp=managed local, vllm/sglang/custom=remote);
-  `applyPreset()` in model.js drives field visibility + URL prefill. The remote
+  Backend picker is `#enginePreset` (llamacpp=managed local, custom=editable remote);
+  `applyPreset()` in model.js drives visibility without rewriting URL/key/served name.
+  Legacy gpu/vllm/sglang settings migrate to custom. The remote
   URL/key/model + custom GGUF/projector fields live in `#engineDialog` (native
   `<dialog>`, opened by the Modify button via `wireEngineDialog`), NOT inline in
   `.model-bar`; their ids are unchanged so `load_model` reads them the same.
@@ -171,16 +221,22 @@ Desktop front end for `unlocr`. Wraps the core OCR pipeline; no OCR logic lives 
 
 ## Runtime deps (same as the CLI, NOT bundled)
 - `pdftoppm` (poppler) must be on PATH / Homebrew prefixes.
-- `llama-server`: the Unlimited-OCR model needs unlocr's patched R-SWA build (PR #24975,
-  unmerged upstream). `load_model` calls `unlocr::preflight::check`, which now AUTO-DOWNLOADS
-  the managed build (progress via the existing `ocr://progress` / `Progress::Download` path,
-  `name: "llama-server"`, shown on the model bar). The Settings > Dependencies panel also
-  offers a Download button (llama-server is now `downloadable` on mac/linux/win); its
-  `TOOL_INFO` entry has NO `brew` field because Homebrew's llama.cpp is stock and lacks
-  R-SWA. The passive `preflight` status command (`cmd_model/cache.rs`) uses the
-  NON-downloading `find_llama_server`, so opening the panel never pulls the binary. An
-  external build (PATH/brew/`--llama-bin`) is an unverified fallback; silence its warning
-  with `UNLOCR_ALLOW_EXTERNAL_LLAMA=1`.
+- `llama-server`: llama.cpp **b11913** (`7aca0d2ea8d92b56911233b822db01f9fbb1ae50`)
+  plus `llama/unlimited-ocr2.patch`; current workflow is `build-llama-ocr2.yml`.
+  OCR1 PR #24975/R-SWA and stock package-manager builds are not substitutes.
+  `load_model` calls active `unlocr::preflight::check`, with download progress via
+  `Progress::Download` (`name: "llama-server"`). Versioned managed cache reuse
+  verifies the manifest, pinned archive and executable; old OCR1 cache entries
+  are ignored. The passive status path uses NON-downloading `find_llama_server`.
+  Available managed downloads are Linux/Windows/macOS **x64 CPU** builds.
+  **macOS arm64 is unpublished/zero-digest and unavailable**; respect `downloadable()`
+  and never infer platform inference support from the GUI installer target.
+  An external build is unverified; `UNLOCR_ALLOW_EXTERNAL_LLAMA=1` silences only
+  its warning. Local launch uses `-np 1 -c 32768 --no-context-shift --special --jinja`.
+- Local `image_max_tokens=273` selects Base; omit for default dynamic tiling/Gundam.
+  Vision/template changes require model reload; DPI only changes PDF raster pixels.
+  DRY 1.0/repeat penalty 1.3 are inherited local defaults needing OCR2 comparison,
+  not equivalents of SGLang's n-gram/page guard or proven anti-loop settings.
 - `pandoc` is an OPTIONAL, GUI-only runtime dep: used ONLY by the review-pane export
   (`export_markdown`, md -> docx/odt/rtf/html/txt). Declared as a WEAK dep in the GUI
   deb/rpm (`tauri.conf.json` bundle.linux deb.recommends / rpm.recommends) and a hard
@@ -226,7 +282,10 @@ Desktop front end for `unlocr`. Wraps the core OCR pipeline; no OCR logic lives 
   leaves partial columns added but `user_version` un-bumped, so the next
   launch retries and hits "duplicate column name" forever.
 
-## Eatahorse run log (2026-06-27/28)
+## Historical Eatahorse run log (2026-06-27/28)
+
+OCR1-era snapshot only: cache paths, scope restrictions, test counts and UI state
+below describe that session, not current OCR2 behavior or acceptance evidence.
 
 Board: `.eatahorse-goal-build-the-ferrum-ocr-desktop-gui-fr` at repo root
 (goal: build the Ferrum OCR desktop GUI from the Tauri PDF OCR app HTML mockup,

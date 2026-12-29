@@ -1,133 +1,215 @@
-// Drive one PDF end to end by delegating the rasterize+OCR loop to the library
-// (`unlocr::ocr_pages`). This module is CLI-only glue: it converts the clap
-// `Args` into the clap-free `OcrOptions`, wires a progress closure that
-// reproduces the original println/print output byte-for-byte, then writes the
-// returned markdown to `{stem}.md` and reports the kept-images path.
-
+// CLI-only glue around the shared, canonical ocr_pages executor.
 use crate::Args;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use unlocr::{ocr_pages, server::ImageOcr, Completeness, OcrOutput, Progress, Res};
 
-// `Server`, `ocr_pages`, `OcrOptions`, `Progress` all come from the `unlocr`
-// library crate (one compiled backend), so the `Server` main passes in is the
-// same type `ocr_pages` expects. `Args` is the bin's own clap struct.
-use unlocr::{ocr_pages, server::ImageOcr, OcrOptions, Progress, Res};
-
-/// Generic over the OCR backend (`ImageOcr`): the local `Server` or a
-/// `RemoteEndpoint`. `ocr_pages` is already backend-agnostic, so this is just the
-/// CLI glue (Args -> OcrOptions, progress println, write `{stem}.md`).
+/// Generic over local and remote backends. Planning, requests, and assembly all
+/// remain in the library; the CLI owns progress reporting and persistence.
 pub fn run_pdf<S: ImageOcr>(backend: &S, pdftoppm: &Path, input: &Path, args: &Args) -> Res<()> {
+    run_input(backend, pdftoppm, input, None, args)
+}
+
+pub fn run_image_document<S: ImageOcr>(backend: &S, images: &[PathBuf], args: &Args) -> Res<()> {
+    let input = images
+        .first()
+        .ok_or("ordered image document requires at least one image")?;
+    run_input(backend, Path::new(""), input, Some(images), args)
+}
+
+fn run_input<S: ImageOcr>(
+    backend: &S,
+    pdftoppm: &Path,
+    input: &Path,
+    images: Option<&[PathBuf]>,
+    args: &Args,
+) -> Res<()> {
     if !input.is_file() {
         return Err("not a file".into());
     }
-    let stem = input
+    let input_stem = input
         .file_stem()
         .and_then(|s| s.to_str())
         .ok_or("bad input filename")?;
-
-    // Derive the clap-free OcrOptions from the clap Args. Explicit --quant wins;
-    // otherwise --quality maps to a quant tag. This is the only Args->OcrOptions
-    // conversion in the codebase, so the CLI and GUI share one option shape.
-    let quant = args
-        .quant
-        .clone()
-        .unwrap_or_else(|| args.quality.quant().to_string());
-    let opts = OcrOptions {
-        quant,
-        max_tokens: args.max_tokens,
-        dpi: args.dpi,
-        prompt: args.resolved_prompt(),
-        result_format: args.resolved_result_format(),
-        port: args.port,
-        model_dir: args.model_dir.clone(),
-        keep_images: args.keep_images,
-        save_layout_pdf: false,
-        image_max_tokens: args.image_max_tokens,
-        chat_template: args.chat_template.clone(),
-        repeat_penalty: args.repeat_penalty,
-        dry_multiplier: args.dry_multiplier,
-        dry_base: args.dry_base,
-        dry_allowed_length: args.dry_allowed_length,
-        dry_penalty_last_n: args.dry_penalty_last_n,
-        temperature: args.temperature,
-        pages: args.resolved_pages()?,
-        passwords: args.resolved_passwords()?,
+    let stem = if images.is_some() {
+        format!("{input_stem}-document")
+    } else {
+        input_stem.to_string()
+    };
+    if let Some(images) = images {
+        let target = unlocr::resolve_output_path(&args.out, args.output.as_deref(), &stem);
+        if let Ok(target) = target.canonicalize() {
+            if images
+                .iter()
+                .any(|image| image.canonicalize().ok().as_ref() == Some(&target))
+            {
+                return Err("output path would overwrite an original image".into());
+            }
+        }
+    }
+    let mut opts = args.ocr_options()?;
+    // Any later request may fail, which mandates a self-contained checkpoint
+    // even without --save-document. Keep sources until the shared write boundary;
+    // write_output releases these internal copies unless --keep-images was set.
+    opts.keep_images = true;
+    let first_source_page = if unlocr::inputs::is_pdf(input) {
+        opts.pages.map_or(1, |(first, _)| first as usize)
+    } else {
+        1
     };
 
-    let input_display = input.display().to_string();
-    let mut header_printed = false;
-    // A PDF small/fast enough that no Rasterizing tick ever printed keeps the
-    // original output byte-identical (no stray leading blank line).
-    let mut rasterizing_printed = false;
-    // Progress closure reproduces the original CLI output for the common case:
-    //   "<input>: N page(s)\n" before the first page line, then
-    //   "\r  page i/N" per page. A live "\r  rasterizing i[/N]" line (from
-    //   pdftoppm's poll-based progress) may print before that, in which case a
-    //   leading newline separates it from the header.
-    let mut on_progress = |p: Progress| match p {
-        Progress::Rasterizing { page, total } => {
+    if let Some(images) = images {
+        println!("ordered image document ({} pages):", images.len());
+        for (i, image) in images.iter().enumerate() {
+            println!("  {}: {}", i + 1, image.display());
+        }
+    } else {
+        println!("{}:", input.display());
+    }
+    let mut raster_line_open = false;
+    let mut on_progress = |progress: Progress| {
+        if let Progress::Rasterizing { page, total } = progress {
+            let rendered = page.saturating_sub(first_source_page) + 1;
             match total {
-                Some(total) => print!("\r  rasterizing {page}/{total}"),
-                None => print!("\r  rasterizing {page}"),
+                Some(total) => print!("\r  rasterizing {rendered}/{total} (source page {page})"),
+                None => print!("\r  rasterizing {rendered} (source page {page})"),
             }
-            rasterizing_printed = true;
+            raster_line_open = true;
             let _ = std::io::stdout().flush();
-        }
-        Progress::Page { page, total } => {
-            if !header_printed {
-                if rasterizing_printed {
-                    println!();
-                }
-                println!("{input_display}: {total} page(s)");
-                header_printed = true;
+        } else if let Some(message) = progress_message(&progress) {
+            if raster_line_open {
+                println!();
+                raster_line_open = false;
             }
-            print!("\r  page {page}/{total}");
-            let _ = std::io::stdout().flush();
+            println!("  {message}");
         }
-        Progress::Truncated { page } => {
-            // The GGUF-quant repetition-loop framing + remedies only apply to the
-            // local backend; --endpoint/--gpu (remote, full-precision) does not
-            // exhibit the quant loop (see main.rs's repeat_penalty comment), and
-            // --dry-multiplier/--quality are meaningless/inert there, so a remote
-            // run gets a neutral "hit the token limit" notice instead.
-            if args.endpoint.is_none() {
-                eprintln!(
-                    "\nwarning: page {page} hit max_tokens without a natural stop (likely a \
-                     repetition loop, a known Unlimited-OCR/DeepSeek-OCR failure mode on blank/\
-                     ruled/low-content input); consider raising --repeat-penalty/--dry-multiplier \
-                     or a higher-precision --quality"
-                );
-            } else {
-                eprintln!(
-                    "\nwarning: page {page} hit max_tokens without a natural stop; the page's \
-                     output may be incomplete. If this page is legitimately dense, consider \
-                     raising --max-tokens"
-                );
-            }
-        }
-        _ => {}
     };
+    let result = if let Some(images) = images {
+        unlocr::ocr_image_document(backend, images, &opts, &mut on_progress, &|| false)
+    } else {
+        ocr_pages(backend, pdftoppm, input, &opts, &mut on_progress, &|| false)
+    };
+    if raster_line_open {
+        println!();
+    }
+    write_output(args, &stem, &result?)
+}
 
-    let out = ocr_pages(backend, pdftoppm, input, &opts, &mut on_progress, &|| false)?;
-    println!(); // newline after the last "\r  page N/N" line, matching the original
+/// Keep source page identities distinct from selected-page/request counts,
+/// especially for ranged runs such as --pages 5-15.
+pub(crate) fn progress_message(progress: &Progress) -> Option<String> {
+    Some(match progress {
+        Progress::Plan { plan } => {
+            let pages: usize = plan.windows.iter().map(|w| w.source_pages.len()).sum();
+            let warning = if !plan.verified && plan.effective != unlocr::ProcessingMode::Pages {
+                "\n  warning: explicit multi-page inference is experimental and unverified"
+            } else {
+                ""
+            };
+            format!(
+                "plan: requested={}, effective={}, {pages} source page(s), {} request(s), profile={:?}, verified={}, estimated={}\n  {}{warning}",
+                plan.requested.as_str(), plan.effective.as_str(), plan.windows.len(),
+                plan.profile, plan.verified, plan.estimated, plan.reason
+            )
+        }
+        Progress::WindowStarted { index, total, source_pages } => format!(
+            "request {}/{total} started (source pages: {})",
+            index + 1,
+            source_pages.iter().map(usize::to_string).collect::<Vec<_>>().join(", ")
+        ),
+        Progress::WindowCompleted { index, completed, total } => format!(
+            "request {} finished; {completed}/{total} requests completed", index + 1
+        ),
+        Progress::PageCompleted { source_page, completed, total } => format!(
+            "{completed}/{total} pages completed (source page {source_page})"
+        ),
+        Progress::Page { page, total } => format!(
+            "processing source page {page} ({total} selected page(s))"
+        ),
+        Progress::Truncated { page } => format!(
+            "warning: output for source page {page} reached the request token limit without a natural stop; output may be incomplete. Review the raw response and per-page --max-tokens / per-request --max-output-tokens budgets"
+        ),
+        Progress::Incomplete { reason } => format!("warning: incomplete OCR: {reason}"),
+        _ => return None,
+    })
+}
 
-    // --output/-o names a single file; it is meaningless in `pages` mode (which
-    // writes a per-page folder named after the input stem). Warn rather than
-    // silently ignore so the user sees the flag had no effect on the folder name.
+/// Use the actual combined output location for sidecars when -o is active.
+/// Pages-only mode ignores -o, so its artifacts follow the input-stem folder.
+pub(crate) fn artifact_target(args: &Args, stem: &str) -> Res<(PathBuf, String)> {
+    if args.output.is_some() && args.output_mode.to_mode() != unlocr::OutputMode::Pages {
+        let path = unlocr::resolve_output_path(&args.out, args.output.as_deref(), stem);
+        let output_stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("bad output filename")?;
+        Ok((
+            path.parent().unwrap_or(Path::new(".")).to_path_buf(),
+            output_stem.to_string(),
+        ))
+    } else {
+        Ok((args.out.clone(), stem.to_string()))
+    }
+}
+
+/// Persist even incomplete results, then fail the input so the process exits
+/// nonzero. Attempt artifact persistence even if the ordinary output write fails.
+pub(crate) fn write_output(args: &Args, stem: &str, out: &OcrOutput) -> Res<()> {
     let mode = args.output_mode.to_mode();
-    if args.output.is_some() && matches!(mode, unlocr::OutputMode::Pages) {
+    if args.output.is_some() && mode == unlocr::OutputMode::Pages {
         eprintln!("  warning: --output is ignored in pages mode; folder uses the input stem");
     }
-
-    // Write via the shared lib helper (single/pages/both). It creates parent dirs,
-    // so the explicit create_dir_all the old path did now lives inside the helper.
-    let paths = unlocr::write_markdown_output(mode, &args.out, args.output.as_deref(), stem, &out)?;
-    for p in &paths {
-        println!("  wrote {}", p.display());
+    let markdown =
+        unlocr::write_markdown_output(mode, &args.out, args.output.as_deref(), stem, out);
+    if let Ok(paths) = &markdown {
+        for path in paths {
+            println!("  wrote {}", path.display());
+        }
     }
-
+    let incomplete = out.completeness != Completeness::Complete;
+    let artifacts = if args.save_document || incomplete {
+        artifact_target(args, stem)
+            .and_then(|(dir, stem)| unlocr::write_document_artifacts(&dir, &stem, out))
+    } else {
+        Ok(Vec::new())
+    };
+    if let Ok(paths) = &artifacts {
+        for path in paths {
+            println!("  wrote {}", path.display());
+        }
+    }
+    // Report both persistence errors when present; neither write masks the other.
+    let persistence: Res<()> = match (markdown, artifacts) {
+        (Err(markdown), Err(artifacts)) => Err(format!(
+            "output write failed: {markdown}; document artifacts write failed: {artifacts}"
+        )
+        .into()),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+        _ => Ok(()),
+    };
     if let Some(kept_dir) = &out.kept_images {
-        println!("  kept page images in {}", kept_dir.display());
+        if persistence.is_ok() && !args.keep_images {
+            if let Err(error) = std::fs::remove_dir_all(kept_dir) {
+                eprintln!(
+                    "  could not remove temporary page images in {}: {error}",
+                    kept_dir.display()
+                );
+            }
+        } else {
+            println!("  kept page images in {}", kept_dir.display());
+        }
+    }
+    persistence?;
+    if incomplete {
+        return Err(format!(
+            "OCR incomplete: {}/{} selected pages completed ({})",
+            out.completed_pages,
+            out.expected_pages,
+            out.stop_reason
+                .as_deref()
+                .unwrap_or("no stop reason reported")
+        )
+        .into());
     }
     Ok(())
 }

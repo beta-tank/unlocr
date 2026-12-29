@@ -1,0 +1,51 @@
+{
+  "evidence_kind": "PINNED-SOURCE-REFERENCE-NOT-INFERENCE",
+  "retrieved_date": "2026-11-15",
+  "sources": [
+    {
+      "url": "https://huggingface.co/api/models/AtomicChat/Unlimited-OCR-2-GGUF/revision/b2cda9bb25ad9dd5585194a528d66a8f2d068c54",
+      "field": "gguf.chat_template",
+      "saved_as": "atomicchat-template.jinja",
+      "observation": "Template owns PAGE before media placeholders; caller supplies images then one instruction. Metadata is a reference, not proof of the template loaded by a running server."
+    },
+    {
+      "url": "https://huggingface.co/AtomicChat/Unlimited-OCR-2-GGUF/raw/b2cda9bb25ad9dd5585194a528d66a8f2d068c54/README.md",
+      "observation": "b11913 with community patch required; -np 1; benchmarks single-page only."
+    },
+    {
+      "url": "https://raw.githubusercontent.com/baidu/Unlimited-OCR/64e6f066023b305ab03860603a9cf358a8b70148/infer.py",
+      "symbol": "build_payload",
+      "observation": "Ordered images followed by PAGE/image pairs and one instruction; global max_tokens, skip_special_tokens false, images_config.crop_mode, opaque Python to_str processor."
+    },
+    {
+      "url": "https://huggingface.co/baidu/Unlimited-OCR-2/raw/0480966938291445591f69f08a13b041c073a96a/README.md",
+      "observation": "Customized SGLang 0.5.20.dev13+g75b9b06b02; Base/Gundam; streaming includes page_token_id 128827, eos_token_id 1, max_page_tokens 20000 in custom_params; do not invent serializer or request-level scheduler fields."
+    },
+    {
+      "url": "https://huggingface.co/baidu/Unlimited-OCR-2/raw/0480966938291445591f69f08a13b041c073a96a/tokenizer_config.json",
+      "field": "added_tokens_decoder",
+      "observation": "PAGE=128827, BLOCK=128828, FORK=128829 and CHILD=128830 have special=false. MERGE/LEVEL strings are absent from this added-token map. Do not infer the loaded GGUF token classifications or output filtering from this alone."
+    },
+    {
+      "url": "https://raw.githubusercontent.com/ggml-org/llama.cpp/7aca0d2ea8d92b56911233b822db01f9fbb1ae50/tools/server/README.md",
+      "observation": "apply-template returns formatted prompt without inference; tokenize supports add_special/parse_special/with_pieces; --special is a startup flag."
+    },
+    {
+      "url": "https://raw.githubusercontent.com/ggml-org/llama.cpp/7aca0d2ea8d92b56911233b822db01f9fbb1ae50/tools/server/server-schema.cpp",
+      "symbol": "make_llama_cmpl_schema",
+      "observation": "preserved_tokens invokes common_sampling_add_preserved_tokens; stream_options.include_usage accepted."
+    },
+    {
+      "url": "https://raw.githubusercontent.com/ggml-org/llama.cpp/7aca0d2ea8d92b56911233b822db01f9fbb1ae50/tools/server/server-context.cpp",
+      "symbol": "accept_special_token",
+      "observation": "Output special tokens accepted when params_base.special OR request sampling.preserved_tokens contains token. A JSON special=true field is not the startup flag."
+    }
+  ],
+  "local_references": [
+    "llama/README.md",
+    "llama/unlimited-ocr2.patch",
+    "src/server/document.rs (concurrent worktree implementation, not committed evidence)",
+    "src/server/transport.rs (concurrent worktree implementation)"
+  ],
+  "local_patch_sha256": "f2c337b512b9e4aec99750f857ce2b0766d702126d8d3702ac032fde0e583f41"
+}

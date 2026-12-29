@@ -1,0 +1,68 @@
+{
+  "evidence_kind": "real-inference-public-provenance",
+  "privacy_note": "Host hardware inventory, kernel identity, resource totals, user paths and process dumps omitted. Commands use illustrative placeholders; raw inference HTTP captures are unchanged.",
+  "date_utc": "2026-11-15",
+  "assets": {
+    "archive": {
+      "name": "download.zip",
+      "bytes": 6802914,
+      "sha256": "8c8386785f04effdec71bdb9c096104e7253a2204dfb6037681125557c3a93bf"
+    },
+    "executable": {
+      "name": "llama-server",
+      "bytes": 17851432,
+      "sha256": "e11515ad565beba61c185629bad857374b8bf84b93ea5a1d3a46f8dd6e0fda53"
+    },
+    "model": {
+      "name": "Unlimited-OCR-2-AD-Q4_K.gguf",
+      "bytes": 2023848064,
+      "sha256": "38765f1267120535de6f46bf2d0e6c27ebdbfc45fd83996643265f2b7a8f3538"
+    },
+    "mmproj": {
+      "name": "mmproj-Unlimited-OCR-2-F16.gguf",
+      "bytes": 825245856,
+      "sha256": "6e00b887bc6171c5f16dba4b96d894e1b8f0fcf3fcaa978d89e30dd5ec3e017b"
+    }
+  },
+  "managed_manifest": {
+    "schema_version": 1,
+    "release_tag": "llama-ocr2-b11913-20261109",
+    "llama_revision": "7aca0d2ea8d92b56911233b822db01f9fbb1ae50",
+    "patch_revision": "cee548f491bcc0c968f2da645cf257ef95a5906c",
+    "archive_url": "https://github.com/beta-tank/unlocr/releases/download/llama-ocr2-b11913-20261109/llama-ocr2-b11913-20261109-linux-x64.zip",
+    "archive_sha256": "8c8386785f04effdec71bdb9c096104e7253a2204dfb6037681125557c3a93bf",
+    "executable": "payload/llama-server",
+    "executable_sha256": "e11515ad565beba61c185629bad857374b8bf84b93ea5a1d3a46f8dd6e0fda53"
+  },
+  "host_platform": "Linux x86_64 container",
+  "host_libc": ["glibc", "2.41"],
+  "environment": {"LLAMA_ARG_N_GPU_LAYERS": "0"},
+  "command": [
+    "<isolated-loader>", "--library-path", "<isolated-glibc>", "<pinned-llama-server>",
+    "-m", "<pinned-model>", "--mmproj", "<pinned-projector>",
+    "-np", "1", "-c", "32768", "--no-context-shift", "--special", "--jinja",
+    "--image-max-tokens", "273", "-t", "8", "-tb", "8", "--host", "127.0.0.1",
+    "--port", "<ephemeral-port>", "--alias", "ocr2-local", "--metrics"
+  ],
+  "native_version": {
+    "exit_code": 1,
+    "diagnostic_summary": "libm.so.6: version GLIBC_2.43 not found"
+  },
+  "actual_launch_version": {
+    "exit_code": 0,
+    "stderr": "version: 0.7.0-dev (build 11913, commit 7aca0d2)\nbuilt with GNU 15.2.0 for Linux x86_64\n"
+  },
+  "supervisor_at_capture": {
+    "name": "run_local.py",
+    "bytes": 9548,
+    "sha256": "5e57f3a272a1234e4759f72a415ea706f1682f6ff0a5d5aeab2979f9b9e73ff4"
+  },
+  "isolated_loader": {
+    "package_url": "https://archive.ubuntu.com/ubuntu/pool/main/g/glibc/libc6_2.43-2ubuntu2_amd64.deb",
+    "package_bytes": 2103270,
+    "package_sha256": "c13775dc0c984403f3fcad229d14507a9f387763bd07ace1e5f93897ee6b8434",
+    "index_url": "https://archive.ubuntu.com/ubuntu/dists/resolute/main/binary-amd64/Packages.gz",
+    "index_sha256": "73a7cee8168c3d3a72ef49e268b2cbb8e73652b732af6b074d632071e8e9c594",
+    "installation": "isolated extraction only; no system installation"
+  }
+}

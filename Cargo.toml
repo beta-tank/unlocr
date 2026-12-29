@@ -36,7 +36,7 @@ members = ["gui/src-tauri"]
 # `version`, so it falls back to the gui crate's Cargo.toml) all derive from this.
 # release.sh + Makefile read this line via sed.
 [workspace.package]
-version = "0.3.2"
+version = "0.4"
 rust-version = "1.99"
 
 [dependencies]

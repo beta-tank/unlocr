@@ -41,7 +41,16 @@ pub(crate) async fn run_ocr(
     passwords: Option<Vec<String>>,
     repetition_profile: Option<String>,
     result_format: Option<String>,
+    processing_mode: Option<unlocr::ProcessingMode>,
+    pages_per_request: Option<usize>,
+    max_output_tokens: Option<u32>,
+    save_document: Option<bool>,
+    image_document: Option<Vec<String>>,
 ) -> Result<RunResult, String> {
+    // An explicit container is one job, not a batch selected by inference mode.
+    let inputs = validation::input_identities(inputs, image_document.as_deref())?;
+    let ordered_images =
+        image_document.map(|paths| paths.into_iter().map(PathBuf::from).collect::<Vec<_>>());
     let (mut opts, mode) = validation::validate_and_prepare_options(
         &inputs,
         out_file.as_deref(),
@@ -94,16 +103,26 @@ pub(crate) async fn run_ocr(
 
         // The run's backend comes from the held model, never stale form fields.
         let _ = quant;
-        let effective_config;
+        let mut effective_config;
         {
             let guard = state.model.lock().unwrap_or_else(|p| p.into_inner());
             let lm = guard.as_ref().ok_or("load a model first")?;
             let is_local = matches!(&lm.backend, Backend::Local(_));
+            opts.remote_profile = lm.effective_config.remote_profile;
+            opts.image_max_tokens = lm.effective_config.image_max_tokens;
+            opts.chat_template = lm.effective_config.chat_template.clone();
 
             let profile = validation::apply_repetition_profile(
                 &mut opts,
                 is_local,
                 repetition_profile.as_deref(),
+            )?;
+            validation::apply_document_options(
+                &mut opts,
+                processing_mode,
+                pages_per_request,
+                max_output_tokens,
+                save_document,
             )?;
             effective_config = types::effective_run_config(
                 lm,
@@ -112,6 +131,10 @@ pub(crate) async fn run_ocr(
                 &profile,
                 result_format.as_deref().unwrap_or("markdown"),
             )?;
+            if let Some(images) = &ordered_images {
+                effective_config["inputKind"] = "ordered-images".into();
+                effective_config["orderedImages"] = serde_json::json!(images);
+            }
             let job_opts = JobOptions::from_opts(
                 lm.effective_config.quant.as_deref().unwrap_or(""),
                 opts.max_tokens,
@@ -126,6 +149,7 @@ pub(crate) async fn run_ocr(
                     &app,
                     &state,
                     input,
+                    ordered_images.as_deref(),
                     &opts,
                     &job_opts,
                     mode,
@@ -137,6 +161,7 @@ pub(crate) async fn run_ocr(
                     &mut combined_acc,
                     &mut artifacts,
                     &mut warnings,
+                    &mut effective_config,
                 ) {
                     Ok(Some(())) => {}
                     Ok(None) => {
@@ -145,6 +170,10 @@ pub(crate) async fn run_ocr(
                     }
                     Err(e) => {
                         errors.push(e);
+                        if state.cancel.load(Ordering::SeqCst) {
+                            stopped = true;
+                            break;
+                        }
                         continue;
                     }
                 }
@@ -154,10 +183,6 @@ pub(crate) async fn run_ocr(
         // Cancellation only closes the generation request, so retain the warm
         // backend for the next run. A late Stop after completion is harmless.
         state.cancel.store(false, Ordering::SeqCst);
-        if stopped {
-            return Err("stopped".to_string());
-        }
-
         if !errors.is_empty() {
             if results.is_empty() {
                 return Err(errors.join("; "));
@@ -167,6 +192,10 @@ pub(crate) async fn run_ocr(
                 errors.len(),
                 errors.join("; ")
             );
+            warnings.extend(errors);
+        }
+        if stopped && artifacts.is_empty() {
+            return Err("stopped".to_string());
         }
 
         Ok(RunResult {
@@ -175,6 +204,7 @@ pub(crate) async fn run_ocr(
             effective_config,
             artifacts,
             warnings,
+            stopped,
         })
     })
     .await;

@@ -3,6 +3,8 @@
 // top of this. Keeping clap out of here is load-bearing: the GUI needs to drive
 // OCR with plain typed params and a progress sink, no Args/argv in sight.
 
+/// Durable document bundles, raw request provenance, and copied resources.
+pub mod artifacts;
 /// Input expansion: file/dir/glob resolution, PDF and image detection.
 pub mod inputs;
 pub mod layout;
@@ -11,6 +13,8 @@ pub mod model;
 /// PDF rendering and processing utilities.
 pub mod pdf;
 pub mod pdf_export;
+/// Conservative inference-window planning and request provenance.
+pub mod planner;
 /// System check and preflight diagnostics.
 pub mod preflight;
 /// OCR server management.
@@ -24,9 +28,11 @@ mod output;
 mod preview;
 mod process;
 
+pub use artifacts::write_document_artifacts;
 pub use job::*;
 pub use options::*;
 pub use output::*;
+pub use planner::*;
 pub use preview::*;
 
 // Note: ocr.rs is intentionally NOT a lib module here. It is bin-only CLI glue

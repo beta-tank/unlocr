@@ -11,6 +11,12 @@
 *.pdf
 *.ps
 
+# Future local OCR runs; keep the curated fixtures and cpu-base273 evidence.
+/.ocr-runs/
+/tests/fixtures/ocr2/runtime-local/*-rerun*/
+# Local environment inventories contain machine/user details, not test fixtures.
+/tests/fixtures/ocr2/environment-*.json
+
 # Model weights / downloads (never commit GGUFs)
 *.gguf
 *.imatrix

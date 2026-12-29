@@ -76,6 +76,25 @@ test("large warning lists group compactly with counts and preserve every diagnos
   assert.equal(container.children.length, 0);
 });
 
+test("document artifacts expose raw, manifest, and model-free re-export actions", async () => {
+  const calls = [];
+  window.__TAURI__ = { core: { invoke: async (...args) => calls.push(args) } };
+  const container = new Element();
+  renderOcrArtifacts(container, [
+    { kind: "layout_json", path: "/saved/layout.json" },
+    { kind: "manifest", path: "/saved/manifest.json" },
+    { kind: "raw_response", path: "/saved/requests.json" },
+    { kind: "raw_response", path: "/saved/requests/window-0000.raw.txt" },
+  ]);
+  assert.equal(container.hidden, false);
+  const buttons = descendants(container).filter((node) => node.tagName === "button");
+  assert.equal(buttons.length, 5);
+  assert.ok(buttons.some((node) => node.textContent.includes("window-0000.raw.txt")));
+  assert.ok(buttons.some((node) => node.textContent === en["run.reexportDocument"]));
+  await buttons.find((node) => node.title === "/saved/requests.json").listeners.get("click")({ stopPropagation() {} });
+  assert.deepEqual(calls, [["open_job_artifact", { path: "/saved/requests.json" }]]);
+});
+
 test("repeated open failures reuse a bounded status node and retain results", async () => {
   let fail = true;
   window.__TAURI__ = { core: { invoke: async () => { if (fail) throw new Error("Unauthorized PDF"); } } };
@@ -93,6 +112,62 @@ test("repeated open failures reuse a bounded status node and retain results", as
   fail = false;
   await button.listeners.get("click")({ stopPropagation() {} });
   assert.equal(error.hidden, true);
+});
+
+test("history source snapshots suppress image-container range retry while PDF retry still restores the window", async () => {
+  const { openRunInfo } = await import("../src/job_card.js");
+  const body = new Element();
+  Object.defineProperty(body, "innerHTML", { set() { this.replaceChildren(); } });
+  controls.set("runInfoBody", body);
+  controls.set("runInfoDialog", { showModal() {}, close() {} });
+  const inputEvents = [];
+  for (const id of ["pdfPath", "optPagesMode", "optPageFrom", "optPageTo", "optProcessingMode", "optPagesPerRequest"]) {
+    const el = new Element("input");
+    el.value = "";
+    el.dispatchEvent = (event) => inputEvents.push([id, event.type]);
+    controls.set(id, el);
+  }
+  const originalQuery = document.querySelector;
+  document.querySelector = () => null;
+  try {
+    // Shape persisted by the worker's output_config + source assignment, then
+    // loaded as Job.options.effectiveConfig. Source alone must be sufficient;
+    // inputKind/orderedImages are only the earlier GUI request snapshot.
+    const config = {
+      completeness: "incomplete", completedPages: 1, expectedPages: 2,
+      plan: { requested: "auto", effective: "pages", profile: "generic_open_ai", verified: false,
+        context_limit: 32768, windows: [{ source_pages: [1] }, { source_pages: [2] }] },
+      requests: [{ windowIndex: 0, sourcePages: [1], complete: true },
+        { windowIndex: 1, sourcePages: [2], complete: false, stopReason: "length" }],
+      source: { document_id: "ordered-image-document", ordered_images: true,
+        pages: [{ source_page: 1, original_path: "/scan-second.png" },
+          { source_page: 2, original_path: "/scan-first.png" }] },
+    };
+    const job = { inputPath: "/scan-second.png", status: "incomplete", warnings: ["Incomplete: length"],
+      options: { effectiveConfig: config } };
+    const retryButtons = () => descendants(body).filter((node) => node.tagName === "button"
+      && node.textContent === en["run.retryWindow"].replace("{first}", "2").replace("{last}", "2"));
+    openRunInfo(job);
+    assert.equal(retryButtons().length, 0);
+    assert.equal(controls.get("pdfPath").value, "");
+
+    const pdfSource = { document_id: "pdf-document", ordered_images: false,
+      pages: [{ source_page: 1, original_path: "/ordinary.pdf" },
+        { source_page: 2, original_path: "/ordinary.pdf" }] };
+    openRunInfo({ ...job, inputPath: "/ordinary.pdf", options: { effectiveConfig: { ...config, source: pdfSource } } });
+    assert.equal(retryButtons().length, 1);
+    retryButtons()[0].listeners.get("click")({ stopPropagation() {} });
+    assert.equal(controls.get("pdfPath").value, "/ordinary.pdf");
+    assert.equal(controls.get("optPagesMode").value, "range");
+    assert.equal(controls.get("optPageFrom").value, 2);
+    assert.equal(controls.get("optPageTo").value, 2);
+    assert.equal(controls.get("optProcessingMode").value, "pages");
+    assert.equal(controls.get("optPagesPerRequest").value, "");
+    assert.deepEqual(inputEvents, [["pdfPath", "input"]]);
+  } finally {
+    document.querySelector = originalQuery;
+    controls.clear();
+  }
 });
 
 test("one completion notification summarizes all warnings for a run", async () => {

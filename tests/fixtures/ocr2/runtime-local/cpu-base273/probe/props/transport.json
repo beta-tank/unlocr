@@ -1,0 +1,18 @@
+{
+  "method": "GET",
+  "route": "/props",
+  "request_bytes": 0,
+  "request_sha256": null,
+  "authenticated": false,
+  "response_headers": {
+    "Server": "llama.cpp",
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": "2901"
+  },
+  "http_status": 200,
+  "capture": "HTTP entity body bytes, transfer framing removed by stdlib; SSE framing retained",
+  "headers_seconds": 0.00043479200030560605,
+  "elapsed_seconds": 0.0004797949986823369,
+  "response_bytes": 2901,
+  "response_sha256": "db4c3d646e1eded15e0ff3e34e7a181c60530511ba68caa16f0839a309133571"
+}

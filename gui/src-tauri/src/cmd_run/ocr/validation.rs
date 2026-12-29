@@ -1,6 +1,46 @@
 use std::path::PathBuf;
 use unlocr::{OcrOptions, OutputMode};
 
+pub(crate) fn input_identities(
+    inputs: Vec<String>,
+    ordered: Option<&[String]>,
+) -> Result<Vec<String>, String> {
+    let Some(images) = ordered else {
+        return Ok(inputs);
+    };
+    if !inputs.is_empty() {
+        return Err("image_document is one explicit container; inputs must be empty".into());
+    }
+    let first = images
+        .first()
+        .ok_or("ordered image document requires at least one image")?;
+    for image in images {
+        let path = std::path::Path::new(image);
+        if !unlocr::inputs::is_image(path) || !path.is_file() {
+            return Err(format!(
+                "{image}: ordered documents accept image files only (no PDFs)"
+            ));
+        }
+    }
+    Ok(vec![first.clone()])
+}
+
+/// Typed document controls share the core's range/combination guards. Context and
+/// payload limits intentionally remain the fixed core defaults.
+pub(crate) fn apply_document_options(
+    opts: &mut OcrOptions,
+    processing_mode: Option<unlocr::ProcessingMode>,
+    pages_per_request: Option<usize>,
+    max_output_tokens: Option<u32>,
+    save_document: Option<bool>,
+) -> Result<(), String> {
+    opts.processing_mode = processing_mode.unwrap_or_default();
+    opts.pages_per_request = pages_per_request;
+    opts.max_output_tokens = max_output_tokens;
+    opts.save_document = save_document.unwrap_or(false);
+    opts.validate().map_err(|e| e.to_string())
+}
+
 /// Validates the OCR arguments, sets up the default options, duplicate stem checks,
 /// and determines the output mode.
 #[allow(clippy::too_many_arguments)]
@@ -134,6 +174,50 @@ pub(crate) fn apply_repetition_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordered_image_action_creates_one_identity_only_when_explicit_and_rejects_pdf() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.png").display().to_string();
+        let b = dir.path().join("b.png").display().to_string();
+        for path in [&a, &b] {
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        let paths = vec![b.clone(), a.clone(), b.clone()];
+        assert_eq!(input_identities(paths.clone(), None).unwrap(), paths);
+        assert_eq!(input_identities(vec![], Some(&paths)).unwrap(), [b]);
+        assert!(input_identities(vec![], Some(&[])).is_err());
+        assert!(input_identities(vec![a.clone()], Some(&paths)).is_err());
+        let pdf = dir.path().join("source.pdf").display().to_string();
+        std::fs::write(&pdf, b"%PDF").unwrap();
+        assert!(input_identities(vec![], Some(&[a, pdf])).is_err());
+    }
+
+    #[test]
+    fn document_controls_use_shared_validation_and_leave_local_context_fixed() {
+        let mut opts = OcrOptions::default();
+        for (mode, pages, tokens) in [
+            (unlocr::ProcessingMode::Auto, Some(0), None),
+            (unlocr::ProcessingMode::Auto, None, Some(0)),
+            (unlocr::ProcessingMode::Pages, Some(2), None),
+        ] {
+            assert!(
+                apply_document_options(&mut opts, Some(mode), pages, tokens, Some(true)).is_err()
+            );
+        }
+        apply_document_options(
+            &mut opts,
+            Some(unlocr::ProcessingMode::Windowed),
+            Some(2),
+            Some(16000),
+            Some(true),
+        )
+        .unwrap();
+        assert_eq!(opts.context_size, 32768);
+        assert_eq!(opts.max_payload_bytes, 64 * 1024 * 1024);
+        assert!(opts.save_document);
+        assert_eq!(opts.pages_per_request, Some(2));
+    }
 
     fn stale_manual() -> OcrOptions {
         OcrOptions {

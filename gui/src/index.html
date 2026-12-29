@@ -355,6 +355,28 @@
                       <span class="opts__label" data-i18n="opts.maxTokens">Output budget per page (tokens)</span>
                       <input class="opts__num" id="optMaxTokens" type="number" min="256" max="32768" step="1" value="8000" />
                     </label>
+                    <label class="opts__field">
+                      <span class="opts__label" data-i18n="opts.processingMode">Processing strategy</span>
+                      <select class="opts__select" id="optProcessingMode">
+                        <option value="auto" data-i18n="opts.processing.auto">Auto</option>
+                        <option value="document" data-i18n="opts.processing.document">Document — shared context</option>
+                        <option value="windowed" data-i18n="opts.processing.windowed">Windowed — independent requests</option>
+                        <option value="pages" data-i18n="opts.processing.pages">Pages — independent pages</option>
+                      </select>
+                    </label>
+                    <p class="opts__hint opts__field--full" data-i18n="opts.processingHint">Auto uses verified capabilities. All current profiles are unverified and Auto falls back to Pages. Explicit Document/Windowed are experimental; independent windows break context at boundaries. Local context is fixed at 32768 tokens. Each queued file is processed separately.</p>
+                    <label class="opts__field">
+                      <span class="opts__label" data-i18n="opts.pagesPerRequest">Maximum pages per request</span>
+                      <input class="opts__num" id="optPagesPerRequest" type="number" min="1" step="1" placeholder="Auto" />
+                    </label>
+                    <label class="opts__field">
+                      <span class="opts__label" data-i18n="opts.maxOutputTokens">Request output limit (tokens)</span>
+                      <input class="opts__num" id="optMaxOutputTokens" type="number" min="1" step="1" placeholder="Auto" />
+                    </label>
+                    <label class="opts__toggle opts__field--full">
+                      <input class="opts__check" id="optSaveDocument" type="checkbox" />
+                      <span class="opts__toggle-label" data-i18n="opts.saveDocument">Save document JSON, raw responses and resource manifest</span>
+                    </label>
                     <!-- DeepSeek-OCR detail knob (--image-max-tokens). Startup-only:
                          applies on the next model Load, not mid-run. Blank = model
                          default (the current behavior). -->
@@ -470,11 +492,22 @@
                 <div class="effective" id="effectiveSummary" aria-live="polite">
                   <span class="effective__label" data-i18n="label.effective">Effective</span>
                   <span class="effective__vals" id="effectiveVals" tabindex="0">Model status not yet known.</span>
+                  <pre class="effective__vals" id="actualPlan" tabindex="0" role="status" aria-live="polite" hidden></pre>
                   <span class="effective__pending" id="pendingModelChanges" hidden></span>
                 </div>
                 <div class="transcript__run">
+                  <button class="btn" id="imageDocumentBtn" type="button" data-i18n="images.assemble">Recognize queued images as one document</button>
                   <button class="run-btn" id="runBtn" type="button">Run OCR</button>
                 </div>
+                <dialog id="imageDocumentDialog" aria-labelledby="imageDocumentTitle">
+                  <h2 id="imageDocumentTitle" data-i18n="images.title">Assemble ordered image document</h2>
+                  <p data-i18n="images.explanation">Each image becomes one page in the order below, at 96 DPI. Processing strategy, result format, and output layout use your current controls. Auto uses separate page requests on unverified backends.</p>
+                  <ol id="imageDocumentPages"></ol>
+                  <form method="dialog">
+                    <button class="btn" value="cancel" data-i18n="images.cancel">Cancel</button>
+                    <button class="btn" value="recognize" data-i18n="images.recognize">Recognize this document</button>
+                  </form>
+                </dialog>
               </div>
             </div>
           </section>
@@ -862,6 +895,33 @@
           <span class="opts__label" data-i18n="engine.remoteKey">API key (optional)</span>
           <input class="path-input" id="remoteKey" type="password" autocomplete="off" spellcheck="false" />
         </label>
+        <label class="opts__field">
+          <span class="opts__label" data-i18n="engine.protocolProfile">Protocol profile (reload)</span>
+          <select class="opts__select" id="remoteProfile">
+            <option value="generic_open_ai" data-i18n="engine.profile.generic">Generic OpenAI — single-image compatibility</option>
+            <option value="pinned_llama" data-i18n="engine.profile.llama">Pinned llama.cpp OCR2 — unverified</option>
+            <option value="sglang_ocr2" data-i18n="engine.profile.sglang">SGLang OCR2 — configured, unverified</option>
+          </select>
+        </label>
+        <p class="settings__note" data-i18n="engine.profileHint">Select wire policy explicitly. A URL, model name or successful connection does not verify multi-page inference. SGLang requires the opaque processor generated by the matching Python server wheel; otherwise use Generic OpenAI.</p>
+        <div id="sglangConfig" hidden>
+          <label class="opts__field">
+            <span class="opts__label" data-i18n="engine.sglangProcessor">Opaque custom_logit_processor (Python to_str output)</span>
+            <textarea class="path-input" id="sglangProcessor" rows="5" spellcheck="false"></textarea>
+          </label>
+          <label class="opts__field">
+            <span class="opts__label" data-i18n="engine.sglangRevision">Processor / server wheel revision</span>
+            <input class="path-input" id="sglangRevision" type="text" spellcheck="false" />
+          </label>
+          <label class="opts__field">
+            <span class="opts__label" data-i18n="engine.sglangPageTokens">SGLang page guard (tokens)</span>
+            <input class="opts__num" id="sglangMaxPageTokens" type="number" min="1" step="1" placeholder="8000" />
+          </label>
+          <label class="opts__toggle">
+            <input class="opts__check" id="sglangCropMode" type="checkbox" />
+            <span data-i18n="engine.sglangCropMode">SGLang crop mode (Gundam)</span>
+          </label>
+        </div>
         <p class="settings__note" data-i18n="engine.remoteNote">Use the model name served by your endpoint, not necessarily a Hugging Face repository name. Connecting does not download weights. The server manages its own vision mode and template.</p>
         <p class="settings__note" data-i18n="note.supportedBackendsShort">Unlimited-OCR-2 requires llama.cpp b11913 (7aca0d2) with the page-2D RoPE and DASH attention patch. Local mode automatically downloads the managed llama-server build. Remote servers must support Unlimited-OCR-2.</p>
       </div>
